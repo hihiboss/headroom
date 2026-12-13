@@ -7,18 +7,42 @@ var model = Dashboard(start: false)
 model.locateOpenCodex()
 let date = Date()
 let reset = Int(date.timeIntervalSince1970)
-let codex = Quota.accounts(Data(#"""
+let codexData = Data(#"""
 {"accounts":[
-    {"id":"a","provider":"openai","type":"codex","label":"Personal","quota":{"fiveHourPercent":45,"weeklyPercent":28}},
+    {"id":"__main__","provider":"openai","type":"codex","label":"Personal","quota":{"fiveHourPercent":45,"weeklyPercent":28}},
     {"id":"b","provider":"openai","type":"codex","label":"Studio","active":true,"quota":{"fiveHourPercent":22,"weeklyPercent":54,"fiveHourResetAt":\#(reset+8640),"weeklyResetAt":\#(reset+327000)}}
 ]}
-"""#.utf8), agent: .codex)
+"""#.utf8)
+let codex = Quota.accounts(codexData, agent: .codex)
 model.setAccounts(codex, for: .codex)
 precondition(model.primary(.codex)?.display == "78%")
-model.pick("a", for: .codex)
+model.pick("__main__", for: .codex)
 precondition(model.primary(.codex)?.display == "55%")
 model.setAccounts(codex.reversed(), for: .codex)
-precondition(model.account(.codex)?.id == "a")
+precondition(model.account(.codex)?.id == "__main__")
+model.pick(nil, for: .codex)
+precondition(model.account(.codex)?.id == "b")
+let noCurrent = Quota.accounts(codexData, agent: .codex, current: {
+    Data(#"{"provider":"openai","type":"codex","activeId":null}"#.utf8)
+})
+model.setAccounts(noCurrent, for: .codex)
+precondition(model.account(.codex) == nil && model.primary(.codex) == nil)
+model.pick("b", for: .codex)
+precondition(model.primary(.codex)?.display == "78%")
+model.setAccounts(Array(noCurrent.prefix(1)), for: .codex)
+precondition(model.pinned[.codex] == nil && model.primary(.codex)?.display == "55%")
+let end = reset - reset % 60 + 60
+let recent = Quota.accounts(codexData, agent: .codex, timeline: {
+    Data(#"""
+    {"metric":"total","aggregation":"sum","grouping":"modelAccount","bucketSeconds":60,"buckets":1,
+     "end":\#(end),"truncated":false,"missingMeasurements":0,
+     "series":[{"provider":"openai","accountLogLabel":"main","points":[12]}]}
+    """#.utf8)
+})
+model.setAccounts(recent.reversed(), for: .codex)
+precondition(model.primary(.codex)?.display == "55%" && model.account(.codex)?.active == false)
+model.pick("b", for: .codex)
+precondition(model.primary(.codex)?.display == "78%")
 model.pick(nil, for: .codex)
 model.setAccounts(codex, for: .codex)
 model.setAccounts(Quota.accounts(Data(#"""
@@ -72,6 +96,14 @@ for scheme in [ColorScheme.light, .dark] {
 
 if !live {
     model.now = date
+    model.setAccounts(recent, for: .codex)
+    try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "accounts")
+    model.pick("b", for: .codex)
+    try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "pinned")
+    model.pick(nil, for: .codex)
+    model.setAccounts(noCurrent, for: .codex)
+    try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "unresolved")
+    model.setAccounts(codex, for: .codex)
     model.readings[.codex] = Reading([Limit("주간", remaining: 95, reset: date.addingTimeInterval(234000))], date: date)
     model.readings[.claude] = Reading([Limit("5시간", remaining: 0, reset: date.addingTimeInterval(4200)),
                                       Limit("주간", remaining: 54, reset: date.addingTimeInterval(90900))], date: date)
@@ -85,11 +117,30 @@ if !live {
     }.frame(width: 374).environment(\.colorScheme, .dark), file: "limits")
 }
 
+// Deliver a click to the footer in the preview's own popover. No system mouse events.
+@MainActor func clickSettings() {
+    guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }),
+          let view = window.contentView else { fatalError("Cannot find the menu panel") }
+    let point = view.convert(NSPoint(x: 52, y: view.isFlipped ? view.bounds.height - 23 : 23), to: nil)
+    func click(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+    window.makeKey()
+    let down = click(.leftMouseDown)
+    NSApp.postEvent(click(.leftMouseUp), atStart: true)
+    NSApp.sendEvent(down)
+    if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+        NSApp.sendEvent(up)
+    }
+}
+
 if CommandLine.arguments.contains("--window-test") {
     let controller = MenuController(model: model)
     app.setActivationPolicy(.accessory)
     app.delegate = controller
     app.finishLaunching()
+    app.activate()
     controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
     // A test process can have no allocated space in the system menu bar.
@@ -101,13 +152,12 @@ if CommandLine.arguments.contains("--window-test") {
     host.contentView = button
     host.orderFrontRegardless()
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    print("Host", host.isVisible, "screen", host.screen != nil, "frame", button.bounds)
-    controller.toggleMenu(button)
+    button.performClick(nil)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(controller.isMenuVisible)
-    controller.openSettings()
+    clickSettings()
     RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-    precondition(!controller.isMenuVisible)
+    precondition(!controller.isMenuVisible, "Clicking Settings should dismiss the menu")
     let settings = app.windows.filter { $0.title == "Headroom 설정" }
     precondition(settings.count == 1 && settings[0].isVisible)
     let window = settings[0]
@@ -115,15 +165,15 @@ if CommandLine.arguments.contains("--window-test") {
     precondition(window.contentLayoutRect.width >= 468 && window.contentLayoutRect.height >= 450)
     window.close()
     for _ in 0..<9 {
-        controller.toggleMenu(button)
+        button.performClick(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         precondition(controller.isMenuVisible)
-        controller.openSettings()
+        clickSettings()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         precondition(!controller.isMenuVisible && window.isVisible)
         precondition(app.windows.filter { $0.title == "Headroom 설정" }.count == 1)
         window.close()
     }
     host.close()
-    print("Settings window open, close and reuse passed")
+    print("10 Settings button clicks, dismissals and window reuses passed")
 }

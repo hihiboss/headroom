@@ -110,6 +110,8 @@ struct Panel: View {
                     }.help(value.label + " 기준")
                 } else if model.loading.contains(agent) {
                     Text("조회 중…").foregroundStyle(.secondary).font(.caption)
+                } else if (model.pools[agent]?.count ?? 0) > 1 && model.account(agent) == nil {
+                    Text("—").foregroundStyle(.secondary)
                 } else if direct && agent == .claude && !model.linked {
                     Button("연결 설정…") { openSettings() }.controlSize(.small)
                 } else if direct && agent == .gemini && !model.enabled {
@@ -120,8 +122,8 @@ struct Panel: View {
                     Button("다시 시도") { model.query(agent) }.controlSize(.small)
                 }
             }
-            if let accounts = model.pools[agent], let selected = model.account(agent) {
-                accountPicker(agent, accounts, selected)
+            if let accounts = model.pools[agent], accounts.count > 1 {
+                accountPicker(agent, accounts)
             }
             if limits.count > 4 && expanded {
                 ScrollView { rows(limits, agent) }.frame(height: 165)
@@ -146,41 +148,85 @@ struct Panel: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(.primary.opacity(0.055)))
     }
 
+    private func accountLimits(_ account: QuotaAccount, _ agent: Agent) -> [Limit] {
+        Reading(account.limits, date: model.readings[agent]?.date ?? model.now).active(at: model.now)
+    }
+
+    private func accountTitle(_ account: QuotaAccount, _ agent: Agent) -> String {
+        var tags = [String]()
+        if let time = account.recentUse { tags.append("최근 사용 " + timestamp(time)) }
+        if account.active { tags.append("OpenCodex 선택") }
+        if model.decreased[agent]?.contains(account.id) == true { tags.append("잔여량 감소") }
+        if account.paused { tags.append("일시 정지") }
+        return tags.isEmpty ? account.name : account.name + "  (" + tags.joined(separator: " · ") + ")"
+    }
+
+    private func displayTitle(_ account: QuotaAccount?, _ agent: Agent) -> String {
+        guard let account else { return "표시할 계정 선택" }
+        if model.pinned[agent] != nil { return "표시 고정 · " + account.name }
+        if account.recentUse != nil { return "최근 사용 · " + account.name }
+        return "OpenCodex 선택 · " + account.name
+    }
+
     @ViewBuilder
-    private func accountPicker(_ agent: Agent, _ accounts: [QuotaAccount], _ selected: QuotaAccount) -> some View {
-        if accounts.count > 1 {
-            Menu {
-                Button {
-                    model.pick(nil, for: agent)
-                } label: {
-                    if model.pinned[agent] == nil { Label("활성 계정 따라가기", systemImage: "checkmark") }
-                    else { Text("활성 계정 따라가기") }
-                }
-                Divider()
-                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
-                    let values = Reading(account.limits, date: model.readings[agent]?.date ?? model.now).active(at: model.now)
-                    let summary = values.map { limit in
-                        let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
-                        let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.display
-                        return label + " " + amount
-                    }.joined(separator: "  ")
-                    let status = account.needsReauth ? "재인증 필요" : summary
-                    let name = "\(index + 1). \(account.name)" + (account.active ? " (활성)" : "") + (account.paused ? " (일시 정지)" : "")
-                    Button { model.pick(account.id, for: agent) } label: {
-                        if model.pinned[agent] == account.id { Label(name + "   " + status, systemImage: "checkmark") }
-                        else { Text(name + "   " + status) }
-                    }
-                }
+    private func accountPicker(_ agent: Agent, _ accounts: [QuotaAccount]) -> some View {
+        let selected = model.account(agent)
+        let follow = agent == .codex ? "자동 표시 · 최근 사용 우선" : "OpenCodex 선택 따라가기"
+        Menu {
+            Button {
+                model.pick(nil, for: agent)
             } label: {
-                let status = model.pinned[agent] != nil ? "고정" : (selected.active ? "활성" : "자동")
-                let index = (accounts.firstIndex { $0.id == selected.id } ?? 0) + 1
-                Label("\(status) · \(index). \(selected.name)", systemImage: "person.2")
-                    .lineLimit(1).truncationMode(.middle)
-            }.menuStyle(.borderlessButton).menuIndicator(.visible).controlSize(.small)
-                .frame(maxWidth: .infinity).padding(.horizontal, 8).padding(.vertical, 5)
-                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                .help(selected.name + " · Headroom에서 볼 계정만 바꿉니다. OpenCodex의 활성 계정은 바뀌지 않습니다.")
+                if model.pinned[agent] == nil { Label(follow, systemImage: "checkmark") }
+                else { Text(follow) }
+            }
+            Divider()
+            ForEach(accounts) { account in
+                let summary = accountLimits(account, agent).map { limit in
+                    let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
+                    let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.display
+                    return label + " " + amount
+                }.joined(separator: "  ")
+                let status = account.needsReauth ? "재인증 필요" : summary
+                let name = accountTitle(account, agent) + "   " + status
+                Button { model.pick(account.id, for: agent) } label: {
+                    if model.pinned[agent] == account.id { Label(name, systemImage: "checkmark") }
+                    else { Text(name) }
+                }
+            }
+        } label: {
+            Label(displayTitle(selected, agent), systemImage: model.pinned[agent] == nil ? "person.2" : "pin")
+                .lineLimit(1).truncationMode(.middle)
+        }.menuStyle(.borderlessButton).menuIndicator(.visible).controlSize(.small)
+            .frame(maxWidth: .infinity).padding(.horizontal, 8).padding(.vertical, 5)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+            .help("Headroom에 표시할 계정만 바뀝니다. OpenCodex 선택과 기존 대화에서 사용하는 계정은 다를 수 있습니다.")
+
+        if let selected, let other = accounts.first(where: {
+            $0.id != selected.id && ($0.active || $0.recentUse != nil || accounts.count == 2)
+        }) {
+            let value = Limit.primary(in: accountLimits(other, agent))
+            HStack(spacing: 5) {
+                if model.decreased[agent]?.contains(other.id) == true {
+                    Image(systemName: "arrow.down.right").help("직전 조회보다 잔여량이 줄었습니다.")
+                }
+                Text(displayTitleForOther(other)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let value {
+                    if value.period == .week { weeklyIcon }
+                    else { Text(value.label).lineLimit(1) }
+                    if let wait = value.waitTime(at: model.now) {
+                        Label(wait, systemImage: "clock.arrow.circlepath")
+                    } else { Text(value.display).monospacedDigit() }
+                } else { Text(other.needsReauth ? "재인증 필요" : "—") }
+            }
+            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 5)
+            .help(accountTitle(other, agent))
         }
+    }
+
+    private func displayTitleForOther(_ account: QuotaAccount) -> String {
+        if account.recentUse != nil { return "최근 사용 · " + account.name }
+        return account.active ? "OpenCodex 선택 · " + account.name : account.name
     }
 
     private func rowsForDisplay(_ limits: [Limit]) -> [Limit] {
@@ -214,6 +260,9 @@ struct Panel: View {
     private func hint(_ agent: Agent) -> String {
         if let account = model.account(agent) {
             return account.needsReauth ? "OpenCodex에서 이 계정을 다시 인증하세요." : "OpenCodex에서 현재 한도를 제공하지 않습니다."
+        }
+        if (model.pools[agent]?.count ?? 0) > 1 {
+            return "사용 중인 계정을 확인할 수 없습니다. 표시할 계정을 선택하세요."
         }
         return switch agent {
         case .claude: model.linked ? "Claude Code에서 다음 응답을 받으면 표시됩니다." : "상태 표시줄을 연결하면 사용량이 표시됩니다."

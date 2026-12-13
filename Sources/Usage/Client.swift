@@ -43,17 +43,28 @@ public enum Client {
     public static func accounts(_ agent: Agent, command: URL? = OpenCodexLocation.detect()) throws -> [QuotaAccount] {
         guard let command else { throw QueryError.missing }
         let data = try run(agent, openCodex: command)
-        let accounts = Quota.accounts(data, agent: agent)
+        let accounts = Quota.accounts(data, agent: agent, current: {
+            try? run(agent, openCodex: command, query: .current)
+        }, timeline: {
+            try? run(agent, openCodex: command, query: .timeline)
+        })
         guard !accounts.isEmpty else { throw QueryError.empty }
         return accounts
     }
 
-    private static func run(_ agent: Agent, openCodex: URL? = nil) throws -> Data {
+    private enum AccountQuery { case list, current, timeline }
+
+    private static func run(_ agent: Agent, openCodex: URL? = nil, query: AccountQuery = .list) throws -> Data {
         let task = Process()
         let rpc = agent == .codex && openCodex == nil
         if let openCodex {
             task.executableURL = openCodex
-            task.arguments = ["account", "list", agent.provider, "--quota", "--json"]
+            task.arguments = switch query {
+            case .list: ["account", "list", agent.provider, "--quota", "--json"]
+            case .current: ["account", "current", agent.provider, "--json"]
+            case .timeline: ["companion", "timeline", "--hours", "6", "--bucket-minutes", "1",
+                             "--grouping", "modelAccount", "--metric", "total", "--aggregation", "sum", "--json"]
+            }
         } else {
             task.executableURL = try executable(rpc ? "codex" : "agy")
             task.arguments = rpc ? ["app-server"] : ["usage", "--json"]
@@ -77,9 +88,9 @@ public enum Client {
             try input.fileHandleForWriting.write(contentsOf: Data((message + "\n").utf8))
         }
         if rpc {
-            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"headroom","version":"1.2"}}}"#)
+            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"headroom","version":"1.3"}}}"#)
         }
-        let end = ProcessInfo.processInfo.systemUptime + 18
+        let end = ProcessInfo.processInfo.systemUptime + (query == .list ? 18 : 4)
         var buffer = Data()
         var fds = [output, errors].map { pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0) }
         var bytes = [UInt8](repeating: 0, count: 16384)

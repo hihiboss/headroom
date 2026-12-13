@@ -59,6 +59,7 @@ final class Dashboard: ObservableObject {
     }
     @Published private(set) var pools: [Agent: [QuotaAccount]] = [:]
     @Published private(set) var pinned: [Agent: String] = [:]
+    private(set) var decreased: [Agent: Set<String>] = [:]
     @Published private var sources: [Agent: Source] = Dictionary(uniqueKeysWithValues: Agent.allCases.map {
         let saved = UserDefaults.standard.string(forKey: "source.\($0.rawValue)") ?? ""
         return ($0, Source(rawValue: saved) ?? .automatic)
@@ -88,14 +89,18 @@ final class Dashboard: ObservableObject {
     func account(_ agent: Agent) -> QuotaAccount? {
         guard let accounts = pools[agent] else { return nil }
         return accounts.first { $0.id == pinned[agent] }
+            ?? accounts.first { $0.recentUse != nil }
             ?? accounts.first(where: \.active)
-            ?? accounts.first { !$0.needsReauth && !$0.paused }
-            ?? accounts.first
+            ?? (accounts.count == 1 ? accounts.first : nil)
     }
 
     func setAccounts(_ accounts: [QuotaAccount], for agent: Agent) {
+        let previous = pools[agent] ?? []
+        decreased[agent] = Set(accounts.filter { account in
+            previous.contains { account.decreased(since: $0) }
+        }.map(\.id))
         pools[agent] = accounts
-        if !accounts.contains(where: { $0.id == pinned[agent] }) { pinned[agent] = nil }
+        if accounts.count < 2 || !accounts.contains(where: { $0.id == pinned[agent] }) { pinned[agent] = nil }
         readings[agent] = Reading(account(agent)?.limits ?? [])
     }
 
@@ -104,10 +109,10 @@ final class Dashboard: ObservableObject {
         readings[agent] = Reading(account(agent)?.limits ?? [], date: readings[agent]?.date ?? now)
     }
 
-    private var lastRefresh = Date.distantPast
+    private var lastRefresh: Date?
 
     init(start: Bool = true) {
-        guard start else { lastRefresh = now; return }
+        guard start else { return }
         refresh()
         Task { [weak self] in
             while !Task.isCancelled {
@@ -118,10 +123,21 @@ final class Dashboard: ObservableObject {
         }
     }
 
-    func update() {
+    func update(menuOpened: Bool = false) {
         now = Date()
-        if now.timeIntervalSince(lastRefresh) >= 300 { refresh() }
-        else { checkClaude() }
+        guard let lastRefresh else { return }
+        if now.timeIntervalSince(lastRefresh) >= 300 {
+            refresh()
+            return
+        }
+        checkClaude()
+        guard menuOpened else { return }
+        // Don't wait five minutes to reflect an OpenCodex switch in an existing pool.
+        for (agent, accounts) in pools where accounts.count > 1 {
+            if now.timeIntervalSince(readings[agent]?.date ?? .distantPast) >= 5 {
+                query(agent)
+            }
+        }
     }
 
     func limits(_ agent: Agent) -> [Limit] {
@@ -183,9 +199,9 @@ final class Dashboard: ObservableObject {
                     errors[agent] = nil
                     return
                 } catch {
-                    // Never substitute a different login for an explicitly selected account.
+                    // Keep known pools and fixed displays on the same source after a failed read.
                     let connected = agent == .codex || (agent == .claude ? linked : enabled)
-                    if source == .openCodex || pinned[agent] != nil || !connected {
+                    if source == .openCodex || pinned[agent] != nil || (pools[agent]?.count ?? 0) > 1 || !connected {
                         switch error {
                         case QueryError.empty: errors[agent] = "OpenCodex에 등록된 계정이 없습니다."
                         case QueryError.missing: errors[agent] = "설정에서 OpenCodex 앱이나 실행 파일을 선택하세요."

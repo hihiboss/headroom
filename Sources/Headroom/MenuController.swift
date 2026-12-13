@@ -40,7 +40,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.close()
         } else {
-            model.update()
+            model.update(menuOpened: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }

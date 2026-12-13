@@ -129,6 +129,50 @@ func locations() throws {
     check(OpenCodexLocation.command(at: folder) == nil)
 }
 
+func accountIdentity() {
+    let first = #"{"provider":"openai","type":"codex","id":"__main__","email":"a**@example.org","plan":"plus","quota":{"weeklyPercent":10}}"#
+    let second = #"{"provider":"openai","type":"codex","id":"b","label":"Studio","logLabel":"pabc123","active":true,"quota":{"weeklyPercent":1}}"#
+    let list = Data(#"{"accounts":[\#(first),\#(second)]}"#.utf8)
+    func selected(_ id: String) -> Data {
+        Data(#"{"provider":"openai","type":"codex","activeId":\#(id)}"#.utf8)
+    }
+    let main = Quota.accounts(list, agent: .codex, current: { selected(#""__main__""#) })
+    check(main.map(\.active) == [true, false])
+    check(main[0].name == "Codex 앱 · a** · plus")
+    check(Quota.accounts(list, agent: .codex, current: { selected("null") }).allSatisfy { !$0.active })
+    check(Quota.accounts(list, agent: .codex, current: { selected(#""removed""#) }).allSatisfy { !$0.active })
+    check(Quota.accounts(list, agent: .codex, current: { Data("{}".utf8) }).last?.active == true)
+    let direct = Data(#"{"accounts":[\#(second),\#(first)],"notes":["openai is in direct mode — the selection takes effect when pool mode is enabled"]}"#.utf8)
+    let login = Quota.accounts(direct, agent: .codex, current: { fatalError() }, timeline: { fatalError() })
+    check(login.map(\.active) == [false, true])
+    let duplicate = second.replacingOccurrences(of: #""id":"b""#, with: #""id":"c""#)
+    let ambiguous = Quota.accounts(Data(#"{"accounts":[\#(second),\#(duplicate)]}"#.utf8), agent: .codex)
+    let reversed = Quota.accounts(Data(#"{"accounts":[\#(duplicate),\#(second)]}"#.utf8), agent: .codex)
+    check(ambiguous.allSatisfy { !$0.active })
+    check(ambiguous[0].name != ambiguous[1].name && ambiguous[0].name == reversed[1].name)
+    let now = Int(Date().timeIntervalSince1970)
+    let end = now - now % 60 + 60
+    func timeline(_ label: String, _ other: Int = 0, offset: Int = 0, incomplete: Bool = false) -> Data {
+        Data(#"""
+        {"metric":"total","aggregation":"sum","grouping":"modelAccount","end":\#(end + offset),"buckets":2,
+         "bucketSeconds":60,"truncated":\#(incomplete),"missingMeasurements":0,"series":[
+          {"provider":"openai","accountLogLabel":"\#(label)","points":[0,32]},
+          {"provider":"openai","accountLogLabel":"pabc123","points":[15,\#(other)]},
+          {"provider":"anthropic","accountLogLabel":"other","points":[0,30]}]}
+        """#.utf8)
+    }
+    let traffic = Quota.accounts(list, agent: .codex, timeline: { timeline("main") })
+    check(traffic[0].recentUse != nil && traffic[1].active && traffic[1].recentUse == nil)
+    for data in [timeline("main", 1), timeline("main", offset: -600), timeline("main", incomplete: true),
+                 timeline("unknown"), timeline("p999999"), Data("{}".utf8)] {
+        check(Quota.accounts(list, agent: .codex, timeline: { data }).allSatisfy { $0.recentUse == nil })
+    }
+    let spent = Quota.accounts(Data(String(decoding: list, as: UTF8.self)
+        .replacingOccurrences(of: "Percent\":10", with: "Percent\":12").utf8), agent: .codex)
+    check(spent[0].decreased(since: main[0]) && !spent[0].decreased(since: main[1]))
+    check(!main[0].decreased(since: spent[0]))
+}
+
 func resetCountdown() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     func remaining(_ seconds: TimeInterval, _ percent: Double = 0) -> String? {
@@ -164,9 +208,24 @@ func integration() throws {
     printf '%s\n' '{"method":"notice"}' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23,"windowDurationMins":300}}}}'
     """#)
     try fixture("ocx", #"""
+    if [ "$1 $2" = "companion timeline" ]; then
+        test "$*" = "companion timeline --hours 6 --bucket-minutes 1 --grouping modelAccount --metric total --aggregation sum --json"
+        now=$("/bin/date" +%s)
+        end=$((now - now % 60 + 60))
+        printf '{"metric":"total","aggregation":"sum","grouping":"modelAccount","end":%s,"buckets":1,"bucketSeconds":60,"truncated":false,"missingMeasurements":0,"series":[{"provider":"openai","accountLogLabel":"main","points":[11]}]}\n' "$end"
+        exit 0
+    fi
+    if [ "$2" = current ]; then
+        test "$1 $2 $3 $4" = "account current openai --json"
+        printf '%s\n' '{"provider":"openai","type":"codex","activeId":"__main__","account":{"id":"__main__"}}'
+        exit 0
+    fi
     test "$1 $2 $4 $5" = "account list --quota --json"
+    if [ "$3" = openai ]; then
+        printf '%s\n' '{"accounts":[{"id":"__main__","provider":"openai","type":"codex","quota":{"fiveHourPercent":5,"weeklyPercent":98}},{"id":"second","provider":"openai","type":"codex","active":true,"quota":{"fiveHourPercent":60}}]}'
+        exit 0
+    fi
     case "$3" in
-      openai) kind=codex ;;
       anthropic|google-antigravity) kind=oauth ;;
       *) exit 1 ;;
     esac
@@ -223,7 +282,9 @@ if CommandLine.arguments.contains("--fixtures") {
             print("FAIL: Headroom did not use the bundled OpenCodex executable")
             exit(1)
         }
-        check(accounts.count == 1 && accounts[0].active)
+        check(accounts.count == (agent == .codex ? 2 : 1))
+        check(accounts.filter(\.active).map(\.id) == [agent == .codex ? "__main__" : "main"])
+        check((accounts[0].recentUse != nil) == (agent == .codex))
         check(accounts[0].limits.map(\.display) == ["95%", "2%"])
     }
     exit(0)
@@ -238,7 +299,8 @@ try integration()
 openCodexAccounts()
 try locations()
 resetCountdown()
-print("9 checks passed")
+accountIdentity()
+print("10 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {
