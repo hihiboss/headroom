@@ -15,8 +15,16 @@ stage="$(mktemp -d ".build/notary.XXXXXX")"
 app="$stage/Headroom.app"
 make test
 make app APP="$app"
-codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$app/Contents/Helpers/Capture"
-codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$app"
+framework="$app/Contents/Frameworks/Sparkle.framework"
+sparkle="$framework/Versions/B"
+sign=(codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID")
+"${sign[@]}" "$sparkle/XPCServices/Installer.xpc"
+"${sign[@]}" --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
+"${sign[@]}" "$sparkle/Autoupdate"
+"${sign[@]}" "$sparkle/Updater.app"
+"${sign[@]}" "$framework"
+"${sign[@]}" "$app/Contents/Helpers/Capture"
+"${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent "$app" "$stage/submission.zip"
 xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$NOTARY_PROFILE" \
@@ -34,3 +42,6 @@ archive="dist/Headroom-$version-$(uname -m)-notarized.zip"
 ditto -c -k --keepParent "$app" "$stage/final.zip"
 mv "$stage/final.zip" "$archive"
 shasum -a 256 "$archive"
+if [[ -n "${HEADROOM_FEED_URL:-}" ]]; then
+    make appcast APP="$app"
+fi

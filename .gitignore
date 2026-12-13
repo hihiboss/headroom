@@ -14,3 +14,5 @@ dist/
 *.ips
 *.crash
 *.log
+*.ed25519
+*.sparkle-private-key

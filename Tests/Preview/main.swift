@@ -3,6 +3,24 @@ import SwiftUI
 import Usage
 
 let app = NSApplication.shared
+if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+    precondition(Bundle.main.bundleIdentifier?.hasPrefix("local.headroom.preview.") == true)
+    let updates = Updates.shared
+    updates.start()
+    precondition(updates.problem == nil && updates.canCheck)
+    precondition(updates.automaticChecks && !updates.automaticInstall)
+    updates.setAutomaticInstall(true)
+    precondition(updates.automaticInstall)
+    updates.setAutomaticInstall(false)
+    updates.setAutomaticChecks(false)
+    precondition(!updates.automaticChecks && !updates.automaticInstall)
+    updates.setAutomaticChecks(true)
+    precondition(updates.automaticChecks)
+    print("Sparkle startup, initial defaults and preference changes passed")
+} else {
+    Updates.shared.start()
+    precondition(!Updates.shared.canCheck && Updates.shared.problem != nil)
+}
 let testDomain = "headroom.tests." + UUID().uuidString
 let testDefaults = UserDefaults(suiteName: testDomain)!
 defer { testDefaults.removePersistentDomain(forName: testDomain) }
@@ -227,6 +245,16 @@ if CommandLine.arguments.contains("--window-test") {
     button.performClick(nil)
     precondition(!controller.isMenuVisible, "Second status click")
     if !live {
+        reopen()
+        window.orderFrontRegardless()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: 10, y: 10), modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                           context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            NSApp.sendEvent(event)
+        }
+        precondition(!controller.isMenuVisible, "Clicking the settings window should dismiss the menu")
+        window.close()
         reopen()
         let top = popup.frame.maxY
         for agent in Agent.allCases { model.setVisible(false, for: agent) }

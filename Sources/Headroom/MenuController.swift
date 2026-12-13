@@ -27,18 +27,29 @@ private final class MenuHost<Content: View>: NSHostingView<Content> {
 private final class MenuWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     private var outsideClick: Any?
+    private var localClick: Any?
 
     func present() {
         // Non-activating panels can appear without ever becoming key.
-        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
             self?.orderOut(nil)
+        }
+        // Global monitors don't see clicks in Headroom's own settings window.
+        localClick = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            if let target = event.window, target !== self, target.canBecomeMain {
+                self?.orderOut(nil)
+            }
+            return event
         }
         makeKeyAndOrderFront(nil)
     }
 
     override func orderOut(_ sender: Any?) {
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        if let localClick { NSEvent.removeMonitor(localClick) }
         outsideClick = nil
+        localClick = nil
         super.orderOut(sender)
     }
 
@@ -85,6 +96,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         status.button?.target = self
         status.button?.action = #selector(toggleMenu(_:))
         status.button?.sendAction(on: .leftMouseDown)
+        Updates.shared.start()
         refreshIcon()
         subscription = model.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshIcon() }

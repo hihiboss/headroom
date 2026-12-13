@@ -16,7 +16,8 @@ enum SettingsWindow {
 
     static func show(_ model: Dashboard) {
         if window == nil {
-            let controller = NSHostingController(rootView: SettingsPanel(model: model))
+            let controller = NSHostingController(rootView: SettingsPanel(model: model,
+                maxHeight: (NSScreen.main?.visibleFrame.height ?? 760) - 48))
             controller.sizingOptions = [.preferredContentSize]
             let panel = NSWindow(contentViewController: controller)
             panel.styleMask = [.titled, .closable, .miniaturizable]
@@ -34,12 +35,21 @@ enum SettingsWindow {
 
 struct SettingsPanel: View {
     @ObservedObject var model: Dashboard
+    var maxHeight: CGFloat = 720
+    @ObservedObject private var updates = Updates.shared
     @State private var invalidSelection = false
     @State private var confirm = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        ViewThatFits(in: .vertical) {
+            settings.fixedSize(horizontal: false, vertical: true)
+            ScrollView { settings }.scrollBounceBehavior(.basedOnSize)
+        }.frame(width: 468).frame(maxHeight: maxHeight)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 10) {
                 HeadroomIcon(size: 52)
                 VStack(alignment: .leading, spacing: 3) {
@@ -47,7 +57,7 @@ struct SettingsPanel: View {
                     Text("Know how much AI you have left.").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"))
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             GroupBox {
@@ -106,6 +116,33 @@ struct SettingsPanel: View {
                         ForEach(model.visibleAgents, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
                     }.labelsHidden().frame(width: 150)
                 }.padding(9)
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("앱 업데이트").font(.headline)
+                        if let date = updates.lastCheck {
+                            Text("최근 확인 " + date.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                        }
+                        Spacer()
+                        if updates.problem == nil {
+                            Button("지금 확인…") { updates.check() }
+                                .disabled(!updates.canCheck && updates.availableVersion == nil)
+                        }
+                    }
+                    if let issue = updates.problem {
+                        Text(issue).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 20) {
+                            Toggle("자동으로 확인", isOn: Binding(
+                                get: { updates.automaticChecks }, set: { updates.setAutomaticChecks($0) }))
+                            Toggle("자동 다운로드 및 설치", isOn: Binding(
+                                get: { updates.automaticChecks && updates.automaticInstall }, set: { updates.setAutomaticInstall($0) }))
+                            .disabled(!updates.automaticChecks)
+                        }.toggleStyle(.checkbox)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
             }
         }
         .padding(20).frame(width: 468)

@@ -18,6 +18,7 @@ extension Agent {
 
 struct Panel: View {
     @ObservedObject var model: Dashboard
+    @ObservedObject private var updates = Updates.shared
     var maxHeight: CGFloat = 720
     var dismiss: () -> Void = {}
     let openSettings: () -> Void
@@ -58,7 +59,15 @@ struct Panel: View {
                 }
                 .keyboardShortcut(",").help("설정 (⌘,)")
                 Spacer()
-                if !model.visibleAgents.isEmpty {
+                if let version = updates.availableVersion {
+                    Button {
+                        dismiss()
+                        updates.check()
+                    } label: {
+                        Label("v\(version) 업데이트", systemImage: "arrow.down.circle.fill")
+                            .foregroundStyle(Color.accentColor).lineLimit(1)
+                    }
+                } else if !model.visibleAgents.isEmpty {
                     Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Divider().frame(height: 12)
