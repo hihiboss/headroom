@@ -13,10 +13,23 @@ public struct ClaudeLink: Sendable {
         settings = home.appendingPathComponent(".claude/settings.json")
     }
 
+    // mkstemp creates a private file before any settings or usage data is written.
+    private func writePrivate(_ data: Data, to destination: URL) throws {
+        let template = destination.deletingLastPathComponent().appendingPathComponent(".headroom.XXXXXX")
+        var path = Array(template.path.utf8CString)
+        let descriptor = mkstemp(&path)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { unlink(path) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try file.write(contentsOf: data)
+        try file.close()
+        guard rename(path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     public func save(_ data: Data) throws {
         let limits = Quota.claude(data)
         guard !limits.isEmpty else { return }
-        try JSONEncoder().encode(Reading(limits)).write(to: snapshot, options: .atomic)
+        try writePrivate(JSONEncoder().encode(Reading(limits)), to: snapshot)
     }
 
     public func read() -> Reading? {
@@ -36,11 +49,14 @@ public struct ClaudeLink: Sendable {
 
     public func configure(helper: URL, enable: Bool) throws {
         let fm = FileManager.default
+        guard (try? fm.destinationOfSymbolicLink(atPath: settings.path)) == nil,
+              (try? fm.destinationOfSymbolicLink(atPath: directory.path)) == nil else {
+            throw LinkError.unsupported
+        }
         let exists = fm.fileExists(atPath: settings.path)
         let original = exists ? try Data(contentsOf: settings) : Data("{}".utf8)
         guard var root = try JSONSerialization.jsonObject(with: original) as? [String: Any],
-              root["statusLine"] == nil || root["statusLine"] is [String: Any],
-              (try? fm.destinationOfSymbolicLink(atPath: settings.path)) == nil else {
+              root["statusLine"] == nil || root["statusLine"] is [String: Any] else {
             throw LinkError.unsupported
         }
         var line = root["statusLine"] as? [String: Any] ?? [:]
@@ -51,7 +67,8 @@ public struct ClaudeLink: Sendable {
                   command?.contains(prefix) != true else { throw LinkError.unsupported }
             try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
-            try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
             try Data(contentsOf: helper).write(to: capture, options: .atomic)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: capture.path)
             line["type"] = "command"
@@ -68,11 +85,11 @@ public struct ClaudeLink: Sendable {
         let updated = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         if exists {
             guard try Data(contentsOf: settings) == original else { throw LinkError.changed }
-            try original.write(to: directory.appendingPathComponent("settings-before-\(UUID().uuidString).json"), options: .atomic)
+            try writePrivate(original, to: directory.appendingPathComponent("settings-before-\(UUID().uuidString).json"))
         } else if fm.fileExists(atPath: settings.path) {
             throw LinkError.changed
         }
-        try updated.write(to: settings, options: .atomic)
+        try writePrivate(updated, to: settings)
         if !enable {
             try? fm.removeItem(at: snapshot)
             try? fm.removeItem(at: capture)

@@ -45,15 +45,45 @@ func reversibleLink() throws {
     try fm.createDirectory(at: link.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
     let data = Data(#"{"other":true,"statusLine":{"type":"command","padding":2,"command":"node $(which dashboard)"}}"#.utf8)
     try data.write(to: link.settings)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: link.settings.path)
     try link.configure(helper: URL(fileURLWithPath: "/usr/bin/true"), enable: true)
     check(link.connected)
     try link.save(Data(#"{"private":"secret","rate_limits":{"five_hour":{"used_percentage":31}}}"#.utf8))
     check(link.read()?.limits.first?.display == "69%")
     check(!(try String(contentsOf: link.snapshot, encoding: .utf8)).contains("secret"))
+    func permissions(_ file: URL) throws -> Int {
+        try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as! Int
+    }
+    let backups = try fm.contentsOfDirectory(at: link.directory, includingPropertiesForKeys: nil)
+        .filter { $0.lastPathComponent.hasPrefix("settings-before-") }
+    check(backups.count == 1)
+    check(try Data(contentsOf: backups[0]) == data)
+    check(try permissions(link.directory) == 0o700)
+    check(try permissions(link.settings) == 0o600)
+    check(try permissions(backups[0]) == 0o600)
+    check(try permissions(link.snapshot) == 0o600)
     try link.configure(helper: URL(fileURLWithPath: "/usr/bin/true"), enable: false)
     check(!link.connected)
+    check(try permissions(link.settings) == 0o600)
     let restored = try JSONSerialization.jsonObject(with: Data(contentsOf: link.settings)) as? NSDictionary
     check(restored == (try JSONSerialization.jsonObject(with: data) as? NSDictionary))
+}
+
+func rejectLinkedStorage() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let link = ClaudeLink(home: home)
+    let target = home.appendingPathComponent("other")
+    try fm.createDirectory(at: target, withIntermediateDirectories: true)
+    try fm.createDirectory(at: link.directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: link.directory, withDestinationURL: target)
+    do {
+        try link.configure(helper: URL(fileURLWithPath: "/usr/bin/true"), enable: true)
+        fatalError("Linked storage must not receive helper files or settings")
+    } catch ClaudeLink.LinkError.unsupported {}
+    check(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
+    check(!fm.fileExists(atPath: link.settings.path))
 }
 
 func edgeCases() throws {
@@ -307,13 +337,14 @@ claudePercentages()
 modelGroups()
 usageDisplay()
 try reversibleLink()
+try rejectLinkedStorage()
 try edgeCases()
 try integration()
 openCodexAccounts()
 try locations()
 resetCountdown()
 accountIdentity()
-print("11 checks passed")
+print("12 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {

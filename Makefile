@@ -5,13 +5,17 @@ BIN := .build/release
 
 .DEFAULT_GOAL := app
 
-.PHONY: app test icons
+.PHONY: app test icons security
+security:
+	sh "Scripts/pre-commit" --all
+	python3 "Tests/Security.py"
+
 icons:
 	swift "Scripts/Icon.swift"
 	cp ".build/Headroom.iconset/icon_128x128.png" ".build/HeadroomBadge.png"
 
 app: icons
-	swift build --disable-sandbox -c release
+	swift build --force-resolved-versions -c release
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Helpers" "$(APP)/Contents/Resources" "$(APP)/Contents/Frameworks"
 	ditto "$(BIN)/Sparkle.framework" "$(APP)/Contents/Frameworks/Sparkle.framework"
 	cp "Resources/"*.png "$(APP)/Contents/Resources/"
@@ -26,13 +30,13 @@ app: icons
 	codesign --verify --deep --strict "$(APP)"
 
 test:
-	swift build --disable-sandbox --product Capture
+	swift build --force-resolved-versions --product Capture
 	swiftc "Sources/Usage/"*.swift "Tests/UsageTests/main.swift" -o ".build/check"
 	".build/check"
 
 .PHONY: preview
 preview: icons
-	swift build --disable-sandbox --target Headroom
+	swift build --force-resolved-versions --target Headroom
 	cp "Resources/"*.png ".build/"
 	swiftc -swift-version 6 -F ".build/debug" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/debug" -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Updates.swift" "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/MenuController.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
 	".build/preview"

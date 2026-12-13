@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+PATH="$PATH:$(git rev-parse --git-common-dir)/hooks"
+ignored="$(git ls-files --cached --ignored --exclude-from=".gitignore")"
+if [ -n "$ignored" ]; then
+    printf '%s\n' "Refusing tracked files covered by .gitignore. Check git ls-files -ci --exclude-from=.gitignore." >&2
+    exit 1
+fi
+gitleaks git --pre-commit --staged --redact --no-banner --ignore-gitleaks-allow
+if [ "${1:-}" = "--all" ]; then
+    gitleaks git --redact --no-banner --ignore-gitleaks-allow --log-opts="--all --full-history HEAD"
+fi

@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "headroom-local-identifiers"
+description = "Local macOS home path or Tailnet hostname"
+regex = '''(?i)(/Users/[\p{L}0-9._-]+/|\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b)'''

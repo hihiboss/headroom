@@ -16,3 +16,12 @@ dist/
 *.log
 *.ed25519
 *.sparkle-private-key
+.claude/
+claude.json
+settings-before-*.json
+*.keychain
+*.pfx
+*.app/
+*.zip
+*.dmg
+*.pkg
