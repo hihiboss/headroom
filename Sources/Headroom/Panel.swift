@@ -18,6 +18,7 @@ extension Agent {
 
 struct Panel: View {
     @ObservedObject var model: Dashboard
+    let openSettings: () -> Void
     @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
 
@@ -44,7 +45,7 @@ struct Panel: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         Text("OpenCodex 위치를 확인하세요.").font(.callout)
                         Spacer()
-                        Button("설정 열기") { SettingsWindow.show(model) }.controlSize(.small)
+                        Button("설정 열기") { openSettings() }.controlSize(.small)
                     }.padding(12).background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                 }
                 ForEach(Agent.allCases, id: \.self) { agent in
@@ -52,7 +53,7 @@ struct Panel: View {
                 }
             }.padding(.horizontal, 12)
             HStack(spacing: 8) {
-                Button { SettingsWindow.show(model) } label: {
+                Button { openSettings() } label: {
                     Label("설정", systemImage: "gearshape")
                 }
                 .keyboardShortcut(",").help("설정 (⌘,)")
@@ -95,14 +96,22 @@ struct Panel: View {
                 Spacer()
                 if let value = model.primary(agent) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(value.display).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
-                            .foregroundStyle((value.remaining ?? 100) <= 10 ? Color.red : .primary)
-                        Text(value.period.map { $0.rawValue + " 남음" } ?? "남음").font(.system(size: 11)).foregroundStyle(.secondary)
+                        if let wait = value.waitTime(at: model.now) {
+                            Label(wait, systemImage: "clock.arrow.circlepath")
+                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.red)
+                                .accessibilityLabel(wait + " 후 초기화")
+                        } else {
+                            Text(value.display).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle((value.remaining ?? 100) <= 10 ? Color.red : .primary)
+                            if value.period == .week { weeklyIcon }
+                            Text(value.period == .fiveHours ? "5시간 남음" : "남음")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }.help(value.label + " 기준")
                 } else if model.loading.contains(agent) {
                     Text("조회 중…").foregroundStyle(.secondary).font(.caption)
                 } else if direct && agent == .claude && !model.linked {
-                    Button("연결 설정…") { SettingsWindow.show(model) }.controlSize(.small)
+                    Button("연결 설정…") { openSettings() }.controlSize(.small)
                 } else if direct && agent == .gemini && !model.enabled {
                     Button("조회 시작") { model.enabled = true; model.query(.gemini) }.controlSize(.small)
                 } else if !direct && model.needsLocation {
@@ -150,7 +159,11 @@ struct Panel: View {
                 Divider()
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                     let values = Reading(account.limits, date: model.readings[agent]?.date ?? model.now).active(at: model.now)
-                    let summary = values.map { "\($0.label) \($0.display)" }.joined(separator: "  ")
+                    let summary = values.map { limit in
+                        let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
+                        let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.display
+                        return label + " " + amount
+                    }.joined(separator: "  ")
                     let status = account.needsReauth ? "재인증 필요" : summary
                     let name = "\(index + 1). \(account.name)" + (account.active ? " (활성)" : "") + (account.paused ? " (일시 정지)" : "")
                     Button { model.pick(account.id, for: agent) } label: {
@@ -215,7 +228,14 @@ struct Panel: View {
                 let limit = limits[index]
                 VStack(spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(limit.label).fontWeight(.medium).lineLimit(1).help(limit.label)
+                        if limit.period == .week {
+                            if limit.label != "주간" {
+                                Text(String(limit.label.dropLast(" · 주간".count))).lineLimit(1)
+                            }
+                            weeklyIcon
+                        } else {
+                            Text(limit.label).fontWeight(.medium).lineLimit(1).help(limit.label)
+                        }
                         if limits.count > 1 {
                             Text(limit.display).monospacedDigit().fontWeight(.semibold)
                                 .foregroundStyle((limit.remaining ?? 100) <= 10 ? Color.red : .primary)
@@ -224,7 +244,10 @@ struct Panel: View {
                         if limit.remaining == nil && limit.count == nil {
                             Text("현재 값 없음").foregroundStyle(.secondary)
                         } else if let reset = limit.reset {
-                            Text(countdown(reset)).foregroundStyle(.secondary).fixedSize()
+                            if limit.waitTime(at: model.now) != nil {
+                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.red)
+                            }
+                            Text(Limit.timeUntil(reset, from: model.now) + " 후 초기화").foregroundStyle(.secondary).fixedSize()
                                 .help(reset.formatted(date: .long, time: .shortened))
                         }
                     }.font(.system(size: 11))
@@ -242,10 +265,7 @@ struct Panel: View {
         }
     }
 
-    private func countdown(_ reset: Date) -> String {
-        let m = max(1, Int(ceil(reset.timeIntervalSince(model.now) / 60)))
-        if m >= 1440 { return "\(m / 1440)일 \(m / 60 % 24)시간 후 초기화" }
-        if m >= 60 { return "\(m / 60)시간 \(m % 60)분 후 초기화" }
-        return "\(m)분 후 초기화"
+    private var weeklyIcon: some View {
+        Image(systemName: "calendar").accessibilityLabel("주간 한도").help("주간 한도")
     }
 }

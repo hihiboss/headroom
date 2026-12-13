@@ -129,6 +129,20 @@ func locations() throws {
     check(OpenCodexLocation.command(at: folder) == nil)
 }
 
+func resetCountdown() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func remaining(_ seconds: TimeInterval, _ percent: Double = 0) -> String? {
+        Limit("5시간", remaining: percent, reset: now.addingTimeInterval(seconds)).waitTime(at: now)
+    }
+    check(remaining(1) == "1분")
+    check(remaining(3_600) == "1시간")
+    check(remaining(4_200) == "1시간 10분")
+    check(remaining(176_400) == "2일 1시간")
+    check(remaining(0) == nil && remaining(-60) == nil)
+    check(remaining(300, 0.1) == nil)
+    check(Limit("주간", remaining: 0, reset: nil).waitTime(at: now) == nil)
+}
+
 func integration() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -223,7 +237,8 @@ try edgeCases()
 try integration()
 openCodexAccounts()
 try locations()
-print("8 checks passed")
+resetCountdown()
+print("9 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {

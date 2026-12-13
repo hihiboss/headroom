@@ -48,6 +48,24 @@ public struct Limit: Codable, Sendable, Equatable {
         return limits.first
     }
 
+    public func waitTime(at now: Date) -> String? {
+        guard remaining == 0 || count == 0, let reset, reset > now else { return nil }
+        return Self.timeUntil(reset, from: now)
+    }
+
+    public static func timeUntil(_ reset: Date, from now: Date) -> String {
+        let minutes = max(1, Int(ceil(reset.timeIntervalSince(now) / 60)))
+        if minutes >= 1440 {
+            let hours = minutes / 60 % 24
+            return "\(minutes / 1440)일" + (hours == 0 ? "" : " \(hours)시간")
+        }
+        if minutes >= 60 {
+            let rest = minutes % 60
+            return "\(minutes / 60)시간" + (rest == 0 ? "" : " \(rest)분")
+        }
+        return "\(minutes)분"
+    }
+
     public var display: String {
         if let remaining {
             if remaining > 0 && remaining < 1 { return "<1%" }

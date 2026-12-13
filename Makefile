@@ -32,5 +32,9 @@ test:
 preview: icons
 	swift build --disable-sandbox --target Usage
 	cp "Resources/"*.png ".build/"
-	swiftc -swift-version 6 -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
+	swiftc -swift-version 6 -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/MenuController.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
 	".build/preview"
+
+.PHONY: notarize
+notarize:
+	/bin/bash "Scripts/Notarize.sh"

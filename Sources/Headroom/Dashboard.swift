@@ -1,6 +1,21 @@
 import SwiftUI
 import Usage
 
+struct MenuValue: Equatable, Sendable {
+    let agent: Agent
+    let weekly: Bool
+    let countdown: Bool
+    let text: String
+
+    init(_ agent: Agent, limit: Limit?, now: Date, stale: Bool = false) {
+        self.agent = agent
+        weekly = limit?.period == .week
+        let wait = limit?.waitTime(at: now)
+        countdown = wait != nil
+        text = (wait ?? limit?.display ?? "—") + (stale && limit != nil ? "*" : "")
+    }
+}
+
 enum Source: String {
     case automatic = "자동 (OpenCodex 우선)"
     case direct = "기본 연결"
@@ -92,7 +107,7 @@ final class Dashboard: ObservableObject {
     private var lastRefresh = Date.distantPast
 
     init(start: Bool = true) {
-        guard start else { return }
+        guard start else { lastRefresh = now; return }
         refresh()
         Task { [weak self] in
             while !Task.isCancelled {
@@ -117,13 +132,10 @@ final class Dashboard: ObservableObject {
         Limit.primary(in: limits(agent))
     }
 
-    var menuValues: [(Agent, String)] {
+    var menuValues: [MenuValue] {
         let agents = selected.map { [$0] } ?? Agent.allCases.filter { primary($0) != nil }
         return agents.map { agent in
-            let limit = primary(agent)
-            let prefix = limit?.period == .week ? "주간 " : ""
-            let value = prefix + (limit?.display ?? "—")
-            return (agent, value + (errors[agent] != nil && value != "—" ? "*" : ""))
+            MenuValue(agent, limit: primary(agent), now: now, stale: errors[agent] != nil)
         }
     }
 

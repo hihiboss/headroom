@@ -26,7 +26,8 @@ enum SettingsWindow {
             panel.center()
             window = panel
         }
-        NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
 }
@@ -46,7 +47,7 @@ struct SettingsPanel: View {
                     Text("Know how much AI you have left.").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"))
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             GroupBox {
