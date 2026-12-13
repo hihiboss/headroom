@@ -1,7 +1,7 @@
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/clang
 export SWIFTPM_MODULECACHE_OVERRIDE := $(CURDIR)/.build/modules
 APP := dist/Headroom.app
-BIN := .build/release
+BIN := $(if $(filter 1,$(UNIVERSAL)),.build/universal,.build/release)
 
 .DEFAULT_GOAL := app
 
@@ -15,10 +15,20 @@ icons:
 	cp ".build/Headroom.iconset/icon_128x128.png" ".build/HeadroomBadge.png"
 
 app: icons
+ifeq ($(UNIVERSAL),1)
+	swift build --force-resolved-versions -c release --arch arm64
+	swift build --force-resolved-versions -c release --arch x86_64
+	mkdir -p "$(BIN)"
+	for name in Headroom Capture; do \
+		xcrun lipo -create ".build/arm64-apple-macosx/release/$$name" ".build/x86_64-apple-macosx/release/$$name" -output "$(BIN)/$$name" || exit 1; \
+	done
+else
 	swift build --force-resolved-versions -c release
+endif
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Helpers" "$(APP)/Contents/Resources" "$(APP)/Contents/Frameworks"
-	ditto "$(BIN)/Sparkle.framework" "$(APP)/Contents/Frameworks/Sparkle.framework"
+	ditto ".build/release/Sparkle.framework" "$(APP)/Contents/Frameworks/Sparkle.framework"
 	cp "Resources/"*.png "$(APP)/Contents/Resources/"
+	cp ".build/artifacts/sparkle/Sparkle/LICENSE" "$(APP)/Contents/Resources/Sparkle-LICENSE.txt"
 	cp "Info.plist" "$(APP)/Contents/Info.plist"
 	/bin/bash "Scripts/ConfigureUpdates.sh" "$(APP)"
 	xcrun strip -S -o "$(APP)/Contents/MacOS/Headroom" "$(BIN)/Headroom"
@@ -41,9 +51,12 @@ preview: icons
 	swiftc -swift-version 6 -F ".build/debug" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/debug" -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Updates.swift" "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/MenuController.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
 	".build/preview"
 
-.PHONY: test-updates
+.PHONY: test-updates test-release
 test-updates: preview
 	/bin/bash "Tests/Preview/Updates.sh"
+
+test-release:
+	/bin/bash "Tests/Release.sh"
 
 .PHONY: notarize
 notarize:

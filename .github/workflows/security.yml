@@ -2,8 +2,11 @@ name: Security
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*.*.*']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -36,3 +39,5 @@ jobs:
         with:
           persist-credentials: false
       - run: make test
+      - if: github.ref_type != 'tag'
+        run: make test-release

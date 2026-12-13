@@ -4,16 +4,17 @@ macOS 메뉴 막대에서 Codex, Claude Code, Antigravity의 사용량과 한도
 
 ![예시 계정으로 표시한 Headroom 메뉴 막대와 팝업](docs/light.png)
 
-## 시작하기
+## 설치와 업데이트
 
-macOS 14 이상, Swift 6이 포함된 Xcode 명령줄 도구, Python 3이 필요합니다. 저장소 루트에서 실행하세요.
+macOS 14 이상에서 Apple Silicon과 Intel Mac을 지원합니다.
 
-```sh
-make app
-open "dist/Headroom.app"
-```
+1. [최신 릴리스](https://github.com/hihiboss/headroom/releases/latest)에서 `Headroom-…-universal.zip`을 받아 압축을 풉니다.
+2. 기존 Headroom을 종료하고 `Headroom.app`을 응용 프로그램 폴더로 옮깁니다.
+3. 앱을 실행하고 메뉴 막대에서 Headroom 아이콘을 클릭합니다.
 
-첫 빌드에는 인터넷 연결이 필요합니다. 로컬 빌드는 현재 Mac의 아키텍처로 생성되며 임시 서명을 사용합니다. 기본 빌드는 자동 업데이트를 확인하지 않습니다.
+기존 수동 설치판은 한 번 직접 교체해야 합니다. GitHub 릴리스판은 새 버전을 자동으로 확인합니다. 설치까지 자동으로 하려면 **설정 → 앱 업데이트 → 자동 다운로드 및 설치**를 켜세요.
+
+업데이트 목록과 ZIP은 Sparkle 서명으로 검증합니다. 현재 릴리스는 Apple Developer ID 서명과 공증을 받지 않아 macOS가 첫 실행을 차단할 수 있습니다.
 
 ## 사용량 연결
 
@@ -40,8 +41,16 @@ Claude Code 상태 표시줄 연결을 승인하면 `~/.claude/settings.json`을
 
 ## 개발
 
+Swift 6이 포함된 Xcode 명령줄 도구와 Python 3이 필요합니다. 첫 빌드에서 Sparkle을 내려받습니다. 로컬 빌드는 현재 Mac의 아키텍처로 생성되며 기본적으로 자동 업데이트를 확인하지 않습니다.
+
+```sh
+make app
+open "dist/Headroom.app"
+```
+
 - `make test`로 임시 계정과 CLI를 사용한 테스트를 실행합니다.
 - `make test-updates`로 예시 화면과 업데이트 설정을 검증합니다.
+- `make test-release`로 임시 키를 사용해 연속 두 버전의 서명과 검증을 테스트합니다.
 - [보안 검사와 제보](SECURITY.md) · [서명 및 배포](docs/distribution.md)
 
 Headroom은 독립 프로젝트입니다. 제품 아이콘은 [OpenAI Codex](https://openai.com/codex/), [Anthropic Claude Code](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code), [Google Antigravity](https://antigravity.google/press/)에서 가져왔습니다.

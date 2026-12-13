@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: headroom-release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/security.yml
+
+  publish:
+    needs: checks
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      UNIVERSAL: '1'
+      HEADROOM_RELEASE_TAG: ${{ github.ref_name }}
+      HEADROOM_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+      HEADROOM_DOWNLOAD_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/
+      HEADROOM_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release source and fetch the previous signed feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          : "${HEADROOM_PUBLIC_KEY:?Set SPARKLE_PUBLIC_KEY in the release environment}"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD "origin/main"
+          published="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq 'length')"
+          if [[ "$published" != 0 ]]; then
+            gh release download --pattern "appcast.xml" --dir "$RUNNER_TEMP/previous"
+            printf 'HEADROOM_PREVIOUS_FEED=%s/previous/appcast.xml\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          fi
+      - name: Build for Apple Silicon and Intel
+        run: make app
+      - name: Sign and verify the ZIP and appcast
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          : "${SPARKLE_PRIVATE_KEY:?Set SPARKLE_PRIVATE_KEY in the release environment}"
+          key="$(mktemp "$RUNNER_TEMP/sparkle.XXXXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$key"
+          unset SPARKLE_PRIVATE_KEY
+          HEADROOM_KEY_FILE="$key" make appcast
+      - name: Publish both verified assets together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/updates/"*.zip "dist/updates/appcast.xml" \
+            --verify-tag --latest --title "Headroom $GITHUB_REF_NAME" --generate-notes \
+            --notes "macOS 14 이상 · Apple Silicon 및 Intel. ZIP을 풀어 Headroom.app을 응용 프로그램 폴더에 설치하세요. 수동 설치판은 한 번 직접 교체해야 합니다. 업데이트는 Sparkle로 서명합니다. 이 빌드는 Apple Developer ID 서명과 공증을 받지 않았습니다."
+      - name: Verify public downloads against the signed files
+        run: |
+          for file in "dist/updates/appcast.xml" "dist/updates/"*.zip; do
+            url="$HEADROOM_DOWNLOAD_URL${file##*/}"
+            if [[ "$file" == *.xml ]]; then url="$HEADROOM_FEED_URL"; fi
+            curl --fail --silent --show-error --location --proto '=https' --retry 5 --retry-all-errors \
+              "$url" -o "$RUNNER_TEMP/download"
+            cmp "$file" "$RUNNER_TEMP/download"
+          done
