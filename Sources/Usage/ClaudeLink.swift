@@ -1,0 +1,81 @@
+import Foundation
+
+public struct ClaudeLink: Sendable {
+    public let directory: URL
+    let settings: URL
+    var capture: URL { directory.appendingPathComponent("Capture") }
+    var snapshot: URL { directory.appendingPathComponent("claude.json") }
+    private let prefix = "\"$HOME/Library/Application Support/Headroom/Capture\""
+    private let suffix = "\n)"
+
+    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        directory = home.appendingPathComponent("Library/Application Support/Headroom")
+        settings = home.appendingPathComponent(".claude/settings.json")
+    }
+
+    public func save(_ data: Data) throws {
+        let limits = Quota.claude(data)
+        guard !limits.isEmpty else { return }
+        try JSONEncoder().encode(Reading(limits)).write(to: snapshot, options: .atomic)
+    }
+
+    public func read() -> Reading? {
+        guard let data = try? Data(contentsOf: snapshot) else { return nil }
+        return try? JSONDecoder().decode(Reading.self, from: data)
+    }
+
+    public var connected: Bool {
+        guard let data = try? Data(contentsOf: settings),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let line = root["statusLine"] as? [String: Any],
+              let cmd = line["command"] as? String else { return false }
+        return cmd.hasPrefix(prefix)
+    }
+
+    public enum LinkError: Error { case unsupported, changed }
+
+    public func configure(helper: URL, enable: Bool) throws {
+        let fm = FileManager.default
+        let exists = fm.fileExists(atPath: settings.path)
+        let original = exists ? try Data(contentsOf: settings) : Data("{}".utf8)
+        guard var root = try JSONSerialization.jsonObject(with: original) as? [String: Any],
+              root["statusLine"] == nil || root["statusLine"] is [String: Any],
+              (try? fm.destinationOfSymbolicLink(atPath: settings.path)) == nil else {
+            throw LinkError.unsupported
+        }
+        var line = root["statusLine"] as? [String: Any] ?? [:]
+        let command = line["command"] as? String
+        let pipeline = prefix + " --forward | (\n"
+        if enable {
+            guard root["statusLine"] == nil || (line["type"] as? String == "command" && command != nil),
+                  command?.contains(prefix) != true else { throw LinkError.unsupported }
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contentsOf: helper).write(to: capture, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: capture.path)
+            line["type"] = "command"
+            line["command"] = command.map { pipeline + $0 + suffix } ?? prefix
+            root["statusLine"] = line
+        } else if command == prefix {
+            root.removeValue(forKey: "statusLine")
+        } else if let command, command.hasPrefix(pipeline), command.hasSuffix(suffix) {
+            line["command"] = String(command.dropFirst(pipeline.count).dropLast(suffix.count))
+            root["statusLine"] = line
+        } else {
+            throw LinkError.changed
+        }
+        let updated = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        if exists {
+            guard try Data(contentsOf: settings) == original else { throw LinkError.changed }
+            try original.write(to: directory.appendingPathComponent("settings-before-\(UUID().uuidString).json"), options: .atomic)
+        } else if fm.fileExists(atPath: settings.path) {
+            throw LinkError.changed
+        }
+        try updated.write(to: settings, options: .atomic)
+        if !enable {
+            try? fm.removeItem(at: snapshot)
+            try? fm.removeItem(at: capture)
+        }
+    }
+}

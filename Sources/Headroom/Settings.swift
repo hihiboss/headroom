@@ -1,0 +1,190 @@
+import SwiftUI
+import Usage
+
+struct HeadroomIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(nsImage: Mark.menu).renderingMode(.original).resizable().scaledToFit()
+            .frame(width: size, height: size)
+    }
+}
+
+@MainActor
+enum SettingsWindow {
+    private static var window: NSWindow?
+
+    static func show(_ model: Dashboard) {
+        if window == nil {
+            let controller = NSHostingController(rootView: SettingsPanel(model: model))
+            controller.sizingOptions = [.preferredContentSize]
+            let panel = NSWindow(contentViewController: controller)
+            panel.styleMask = [.titled, .closable, .miniaturizable]
+            panel.title = "Headroom 설정"
+            panel.isReleasedWhenClosed = false
+            panel.collectionBehavior = .moveToActiveSpace
+            panel.center()
+            window = panel
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+struct SettingsPanel: View {
+    @ObservedObject var model: Dashboard
+    @State private var invalidSelection = false
+    @State private var confirm = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                HeadroomIcon(size: 52)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Headroom").font(.system(size: 21, weight: .bold, design: .rounded))
+                    Text("Know how much AI you have left.").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("OpenCodex").font(.headline)
+                        Spacer()
+                        if model.command == nil {
+                            Label("위치 확인 필요", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        } else {
+                            Label("실행 파일 확인됨", systemImage: "checkmark.circle.fill").foregroundStyle(.teal)
+                        }
+                    }
+                    if let url = model.command ?? model.customLocation {
+                        Text(url.path).font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                            .textSelection(.enabled).help(url.path)
+                    } else {
+                        Text("OpenCodex.app을 선택하면 앱에 내장된 ocx를 사용합니다.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button("위치 선택…", action: selectLocation)
+                        if model.customLocation != nil {
+                            Button("자동으로 찾기") { model.setLocation(nil) }
+                        }
+                        Spacer()
+                        Button { model.refresh() } label: {
+                            Label(model.loading.isEmpty ? "다시 확인" : "조회 중…", systemImage: "arrow.clockwise")
+                        }
+                    }.disabled(!model.loading.isEmpty)
+                }.padding(9)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text("사용량 출처").font(.headline)
+                GroupBox {
+                    VStack(spacing: 0) {
+                        ForEach(Agent.allCases, id: \.self) { agent in
+                            if agent != .codex { Divider() }
+                            sourceRow(agent)
+                        }
+                    }.padding(.horizontal, 9)
+                }
+                Text("자동 모드는 OpenCodex를 먼저 조회하고, 연결할 수 없을 때 기존 연결을 사용합니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            GroupBox {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("메뉴 막대").font(.headline)
+                        Text("5시간 한도를 우선 표시합니다.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("표시 대상", selection: $model.selected) {
+                        Text("전체").tag(nil as Agent?)
+                        ForEach(Agent.allCases, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
+                    }.labelsHidden().frame(width: 150)
+                }.padding(9)
+            }
+        }
+        .padding(20).frame(width: 468)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .alert("OpenCodex 실행 파일을 찾지 못했습니다.", isPresented: $invalidSelection) {
+            Button("확인") {}
+        } message: {
+            Text("OpenCodex.app 또는 실행 가능한 ocx, opencodex 파일을 선택하세요.")
+        }
+        .alert(model.linked ? "Claude Code 연결을 해제할까요?" : "Claude Code 상태 표시줄을 연결할까요?", isPresented: $confirm) {
+            Button("취소", role: .cancel) {}
+            Button(model.linked ? "연결 해제" : "연결") { model.toggleLink() }
+        } message: {
+            Text(model.linked ? "기존 상태 표시줄 명령을 복원하고 사용량 기록을 삭제합니다." : "~/.claude/settings.json을 백업한 뒤 기존 상태 표시줄 명령 앞에 Headroom을 추가합니다. 한도와 시각만 기록합니다. 연결 후 Claude Code를 다시 시작하세요.")
+        }
+        .alert("상태 표시줄 설정을 변경할 수 없습니다.", isPresented: $model.linkFailed) {
+            Button("확인") {}
+        } message: { Text("~/.claude/settings.json 형식과 쓰기 권한을 확인하세요. 심볼릭 링크는 지원하지 않습니다.") }
+    }
+
+    private func selectLocation() {
+        let picker = NSOpenPanel()
+        picker.title = "OpenCodex 위치 선택"
+        picker.message = "OpenCodex.app 또는 ocx, opencodex 실행 파일을 선택하세요."
+        picker.prompt = "선택"
+        picker.directoryURL = URL(fileURLWithPath: "/Applications")
+        picker.resolvesAliases = false
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        guard OpenCodexLocation.command(at: url) != nil else { invalidSelection = true; return }
+        model.setLocation(url)
+    }
+
+    private func sourceRow(_ agent: Agent) -> some View {
+        HStack(spacing: 9) {
+            let size: CGFloat = agent == .claude ? 26 : 32
+            Image(nsImage: agent.artwork(dark: scheme == .dark)).resizable().scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: agent == .claude ? 6 : 0))
+                .frame(width: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(agent.rawValue).fontWeight(.medium)
+                Text(status(agent)).font(.caption).foregroundStyle(.secondary)
+                if agent == .claude && (model.linked || model.source(agent) == .direct) {
+                    Button(model.linked ? "상태 표시줄 연결 해제…" : "상태 표시줄 연결…") { confirm = true }
+                        .buttonStyle(.link).font(.caption)
+                }
+                if agent == .gemini && (model.enabled || model.source(agent) == .direct) {
+                    Button(model.enabled ? "agy 조회 중지" : "agy 조회 시작") {
+                        model.enabled.toggle()
+                        if model.enabled { model.query(.gemini) }
+                        else if model.pools[agent] == nil {
+                            model.readings[agent] = nil
+                            model.errors[agent] = nil
+                        }
+                    }.buttonStyle(.link).font(.caption)
+                }
+            }
+            Spacer()
+            Picker(agent.rawValue, selection: Binding(
+                get: { model.source(agent) },
+                set: { model.changeSource(agent, to: $0) }
+            )) {
+                Text("자동").tag(Source.automatic)
+                Text("OpenCodex만").tag(Source.openCodex)
+                Text(agent == .claude ? "상태 표시줄" : "기본 CLI").tag(Source.direct)
+            }.labelsHidden().frame(width: 150)
+        }.padding(.vertical, 9).disabled(model.loading.contains(agent))
+    }
+
+    private func status(_ agent: Agent) -> String {
+        if model.loading.contains(agent) { return "조회 중…" }
+        if model.source(agent) != .direct && model.command == nil && model.readings[agent] == nil {
+            return "OpenCodex 위치 확인 필요"
+        }
+        if let error = model.errors[agent] { return error }
+        if let accounts = model.pools[agent] {
+            if model.account(agent)?.needsReauth == true { return "OpenCodex · 재인증 필요" }
+            return "OpenCodex · 계정 \(accounts.count)개" + (model.limits(agent).isEmpty ? " · 한도 대기" : "")
+        }
+        if model.readings[agent] != nil { return agent == .claude ? "상태 표시줄" : "기본 CLI" }
+        return "사용량 대기 중"
+    }
+}

@@ -1,0 +1,149 @@
+import Foundation
+
+public enum Agent: String, CaseIterable, Codable, Sendable {
+    case codex = "Codex"
+    case claude = "Claude Code"
+    case gemini = "Antigravity"
+}
+
+public struct Limit: Codable, Sendable, Equatable {
+    public let label: String
+    public let remaining: Double?
+    public let count: Int?
+    public let reset: Date?
+
+    public init(_ label: String, remaining: Double?, count: Int? = nil, reset: Date?) {
+        self.label = label
+        self.remaining = remaining
+        self.count = count
+        self.reset = reset
+    }
+
+    public enum Period: String, Sendable {
+        case fiveHours = "5시간"
+        case week = "주간"
+
+        static func parse(_ raw: String) -> Period? {
+            let key = raw.lowercased().filter { $0.isLetter || $0.isNumber }
+            switch key {
+            case "5시간", "5h", "5hr", "5hrs", "5hour", "5hours", "fivehour", "fivehours", "300m": return .fiveHours
+            case "주간", "7일", "7d", "7day", "7days", "sevenday", "sevendays", "week", "weekly", "1week", "1w": return .week
+            default: return nil
+            }
+        }
+    }
+
+    public var period: Period? {
+        Period.parse(label.components(separatedBy: " · ").last ?? label)
+    }
+
+    public static func primary(in limits: [Limit]) -> Limit? {
+        // Compare remaining values only within the same time window.
+        for period in [Period.fiveHours, .week] {
+            let group = limits.filter { $0.period == period }
+            if let best = group.min(by: { ($0.remaining ?? .infinity) < ($1.remaining ?? .infinity) }) {
+                return best
+            }
+        }
+        return limits.first
+    }
+
+    public var display: String {
+        if let remaining {
+            if remaining > 0 && remaining < 1 { return "<1%" }
+            return "\(Int(remaining.nextUp.rounded(.down)))%"
+        }
+        return count.map { "\($0)회" } ?? "—"
+    }
+}
+
+public struct Reading: Codable, Sendable {
+    public let limits: [Limit]
+    public let date: Date
+
+    public init(_ limits: [Limit], date: Date = Date()) {
+        self.limits = limits
+        self.date = date
+    }
+
+    public func active(at now: Date) -> [Limit] {
+        limits.filter { ($0.reset ?? date.addingTimeInterval(3600)) > now }
+    }
+}
+
+public enum Quota {
+    typealias Object = [String: Any]
+
+    static func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+
+    static func date(_ value: Any?) -> Date? {
+        if let time = number(value) { return Date(timeIntervalSince1970: time > 1e11 ? time / 1000 : time) }
+        guard let s = value as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        if let date = f.date(from: s) { return date }
+        f.formatOptions.insert(.withFractionalSeconds)
+        return f.date(from: s)
+    }
+
+    static func used(_ value: Any?, label: String, reset: Any?) -> Limit? {
+        guard let n = number(value), (0...100).contains(n) else { return nil }
+        return Limit(label, remaining: 100 - n, reset: date(reset))
+    }
+
+    public static func claude(_ data: Data) -> [Limit] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
+              let rates = root["rate_limits"] as? Object else { return [] }
+        return [("five_hour", "5시간"), ("seven_day", "주간"), ("spend_limit", "지출 한도")].compactMap { key, title in
+            guard let window = rates[key] as? Object else { return nil }
+            return used(window["used_percentage"], label: title, reset: window["resets_at"])
+        }
+    }
+
+    static func codex(_ result: Object) -> [Limit] {
+        guard let rates = result["rateLimits"] as? Object else { return [] }
+        return ["primary", "secondary"].compactMap { key in
+            guard let w = rates[key] as? Object else { return nil }
+            let label: String
+            switch w["windowDurationMins"] as? Int {
+            case 10080: label = "주간"
+            case 1440: label = "일간"
+            case let m? where m > 0: label = m % 60 == 0 ? "\(m / 60)시간" : "\(m)분"
+            default: label = key == "primary" ? "기본" : "추가"
+            }
+            return used(w["usedPercent"], label: label, reset: w["resetsAt"])
+        }
+    }
+
+    public static func antigravity(_ data: Data) -> [Limit] {
+        guard var root = try? JSONSerialization.jsonObject(with: data) as? Object else { return [] }
+        if let response = root["response"] as? String,
+           let nested = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? Object {
+            root = nested
+        }
+        let quota = root["quota"] as? Object ?? root
+        guard let groups = quota["groups"] as? [Object] else { return [] }
+        return groups.flatMap { group -> [Limit] in
+            guard let buckets = group["buckets"] as? [Object] else { return [] }
+            let name = group["name"] as? String
+            return buckets.compactMap { b in
+                guard b["disabled"] as? Bool != true else { return nil }
+                let rawWindow = (b["window"] ?? b["name"]) as? String
+                let window = rawWindow.flatMap { Limit.Period.parse($0)?.rawValue ?? $0 }
+                let parts = [name, window == name ? nil : window].compactMap { $0 }.filter { !$0.isEmpty }
+                let label = parts.isEmpty ? "모델 한도" : parts.joined(separator: " · ")
+                let reset = date(b["reset_time"])
+                if let f = number(b["remaining_fraction"]), (0...1).contains(f) {
+                    return Limit(label, remaining: f * 100, reset: reset)
+                }
+                if let n = number(b["remaining_amount"]), n >= 0, let count = Int(exactly: n) {
+                    return Limit(label, remaining: nil, count: count, reset: reset)
+                }
+                return nil
+            }
+        }
+    }
+}

@@ -1,0 +1,237 @@
+import Foundation
+
+func check(_ ok: Bool, line: Int = #line) {
+    guard ok else { fatalError("Failed at line \(line)") }
+}
+
+func codexWeeklyOnly() {
+    let limits = Quota.codex(["rateLimits": ["primary": ["usedPercent": 1, "windowDurationMins": 10080, "resetsAt": 1800000000]]])
+    check(limits.map(\.label) == ["주간"])
+    check(limits.first?.display == "99%")
+    check(Reading(limits).active(at: Date(timeIntervalSince1970: 1800000000)).isEmpty)
+}
+
+func claudePercentages() {
+    let data = Data(#"{"rate_limits":{"five_hour":{"used_percentage":99.6},"seven_day":{"used_percentage":100},"spend_limit":{"used_percentage":-2}}}"#.utf8)
+    check(Quota.claude(data).map(\.display) == ["<1%", "0%"])
+    check(Quota.claude(Data(#"{"rate_limits":{"five_hour":{"used_percentage":true}}}"#.utf8)).isEmpty)
+}
+
+func modelGroups() {
+    let data = Data(#"{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0,"reset_time":"2027-01-15T08:00:00Z"},{"disabled":true,"remaining_fraction":1},{"window":"Week","remaining_fraction":0.6}]},{"name":"Claude","buckets":[{"remaining_amount":12}]}]}"#.utf8)
+    let limits = Quota.antigravity(data)
+    check(limits.map(\.display) == ["0%", "60%", "12회"])
+    check(limits.first?.reset == Date(timeIntervalSince1970: 1800000000))
+    check(limits.last?.label == "Claude")
+}
+
+func reversibleLink() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let link = ClaudeLink(home: home)
+    try fm.createDirectory(at: link.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let data = Data(#"{"other":true,"statusLine":{"type":"command","padding":2,"command":"node $(which dashboard)"}}"#.utf8)
+    try data.write(to: link.settings)
+    try link.configure(helper: URL(fileURLWithPath: "/usr/bin/true"), enable: true)
+    check(link.connected)
+    try link.save(Data(#"{"private":"secret","rate_limits":{"five_hour":{"used_percentage":31}}}"#.utf8))
+    check(link.read()?.limits.first?.display == "69%")
+    check(!(try String(contentsOf: link.snapshot, encoding: .utf8)).contains("secret"))
+    try link.configure(helper: URL(fileURLWithPath: "/usr/bin/true"), enable: false)
+    check(!link.connected)
+    let restored = try JSONSerialization.jsonObject(with: Data(contentsOf: link.settings)) as? NSDictionary
+    check(restored == (try JSONSerialization.jsonObject(with: data) as? NSDictionary))
+}
+
+func edgeCases() throws {
+    let result = Quota.codex(["rateLimits": [
+        "primary": ["usedPercent": 0, "windowDurationMins": 300],
+        "secondary": ["usedPercent": 100, "windowDurationMins": 10080]
+    ]])
+    check(result.map(\.display) == ["100%", "0%"])
+    check(result.map(\.label) == ["5시간", "주간"])
+    let wrapped = Data(#"{"quota":{"groups":[{"name":"Pro","buckets":[{"remaining_fraction":0.29},{"remaining_fraction":-1},{"remaining_amount":0}]}]}}"#.utf8)
+    check(Quota.antigravity(wrapped).map(\.display) == ["29%", "0회"])
+    check(Quota.antigravity(Data("error".utf8)).isEmpty)
+    let fm = FileManager.default
+    let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: temp) }
+    let link = ClaudeLink(home: temp)
+    let helper = URL(fileURLWithPath: "/usr/bin/true")
+    try link.configure(helper: helper, enable: true)
+    check(link.connected)
+    try link.configure(helper: helper, enable: false)
+    check(!link.connected)
+    let invalid = Data("invalid".utf8)
+    try invalid.write(to: link.settings)
+    do {
+        try link.configure(helper: helper, enable: true)
+        fatalError("Invalid settings should be rejected")
+    } catch { check(try Data(contentsOf: link.settings) == invalid) }
+}
+
+func openCodexAccounts() {
+    let data = Data(#"""
+    {"accounts":[
+      {"provider":"openai","type":"codex","label":"Work","id":"one","quota":{"shortPercent":22,"shortWindowSeconds":18000,"shortResetAt":1800000000000,"weeklyPercent":90}},
+      {"provider":"openai","type":"codex","id":"two","email":"private@example.org","active":true,"quota":{"fiveHourPercent":30,"shortPercent":46,"weeklyPercent":100}},
+      {"provider":"openai","type":"codex","id":"three","quota":{"shortPercent":44,"shortWindowSeconds":7200,"weeklyPercent":38}},
+      {"provider":"openai","type":"key","id":"api"},
+      {"provider":"anthropic","type":"oauth","id":"four","needsReauth":true,"quota":{"fiveHourPercent":0}},
+      {"provider":"google-antigravity","type":"oauth","id":"five","quota":{"customWindows":[
+        {"label":"Gem (Weekly)","percent":98},{"label":"Gem","percent":20},
+        {"label":"Cla","percent":35},{"label":"Cla (Weekly)","percent":40}]}}
+    ]}
+    """#.utf8)
+    let accounts = Quota.accounts(data, agent: .codex)
+    check(accounts.count == 3)
+    check(accounts[0].name == "Work")
+    check(accounts[0].limits.first?.reset == Date(timeIntervalSince1970: 1800000000))
+    check(accounts[1].active && !accounts[1].name.contains("private"))
+    check(accounts[1].limits.map(\.display) == ["70%", "0%"])
+    check(Limit.primary(in: accounts[1].limits)?.display == "70%")
+    check(accounts[2].limits.map(\.display) == ["62%"])
+    check(Limit.primary(in: accounts[2].limits)?.period == .week)
+    let invalid = Quota.accounts(data, agent: .claude)
+    check(invalid.count == 1 && invalid[0].needsReauth && invalid[0].limits.isEmpty)
+    let groups = Quota.accounts(data, agent: .gemini)[0].limits
+    check(groups.map(\.label) == ["Gemini · 주간", "Gemini · 5시간", "Claude · 5시간", "Claude · 주간"])
+    check(Limit.primary(in: groups)?.display == "65%")
+    check(Quota.accounts(Data("{}".utf8), agent: .codex).isEmpty)
+}
+
+func locations() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("Headroom test \(UUID())")
+    defer { try? fm.removeItem(at: dir) }
+    let bundle = dir.appendingPathComponent("OpenCodex Local.app")
+    let bin = bundle.appendingPathComponent("Contents/MacOS")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    let plist = ["CFBundleIdentifier": "com.opencodex.desktop", "CFBundleExecutable": "opencodex-desktop"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+    let cli = bin.appendingPathComponent("ocx")
+    check(OpenCodexLocation.command(at: bundle) == nil)
+    try Data("test".utf8).write(to: cli)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cli.path)
+    check(OpenCodexLocation.command(at: bundle) == nil)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+    check(OpenCodexLocation.detect(runningApp: bundle)?.path == cli.path)
+    let other = dir.appendingPathComponent("opencodex")
+    try fm.createSymbolicLink(at: other, withDestinationURL: cli)
+    check(OpenCodexLocation.detect(runningApp: bundle, preferred: other)?.path == other.path)
+    check(OpenCodexLocation.detect(preferred: bundle)?.path == cli.path)
+    check(OpenCodexLocation.command(at: URL(fileURLWithPath: "/bin/sh")) == nil)
+    check(OpenCodexLocation.detect(preferred: dir.appendingPathComponent("missing")) == nil)
+    let folder = dir.appendingPathComponent("ocx")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    check(OpenCodexLocation.command(at: folder) == nil)
+}
+
+func integration() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let bin = home.appendingPathComponent(".local/bin")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    func fixture(_ name: String, _ script: String) throws {
+        let file = bin.appendingPathComponent(name)
+        try Data(("#!/bin/sh\nset -eu\n" + script).utf8).write(to: file)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+    }
+    try fixture("codex", #"""
+    test "$1" = app-server
+    read -r init
+    printf '%s\n' '{"id":1,"result":{}}'
+    read -r initialized
+    read -r query
+    printf '%s\n' "$query" | /usr/bin/grep -q 'account/rateLimits/read'
+    printf '%s\n' '{"method":"notice"}' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23,"windowDurationMins":300}}}}'
+    """#)
+    try fixture("ocx", #"""
+    test "$1 $2 $4 $5" = "account list --quota --json"
+    case "$3" in
+      openai) kind=codex ;;
+      anthropic|google-antigravity) kind=oauth ;;
+      *) exit 1 ;;
+    esac
+    printf '{"accounts":[{"id":"main","provider":"%s","type":"%s","active":true,"quota":{"fiveHourPercent":5,"weeklyPercent":98}}]}\n' "$3" "$kind"
+    """#)
+    // The desktop-only layout must work without PATH and ahead of a stale CLI shim.
+    let app = home.appendingPathComponent("Applications/OpenCodex.app")
+    let bundleBin = app.appendingPathComponent("Contents/MacOS")
+    try fm.createDirectory(at: bundleBin, withIntermediateDirectories: true)
+    let plist = ["CFBundleIdentifier": "com.opencodex.desktop", "CFBundleExecutable": "opencodex-desktop"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: app.appendingPathComponent("Contents/Info.plist"))
+    try fm.moveItem(at: bin.appendingPathComponent("ocx"), to: bundleBin.appendingPathComponent("ocx"))
+    try fixture("ocx", #"printf '{"accounts":[]}'"#)
+    try fixture("agy", #"""
+    test "$1 $2" = "usage --json"
+    printf '%s\n' '{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0.4}]}]}'
+    """#)
+    let link = ClaudeLink(home: home)
+    try fm.createDirectory(at: link.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let config = Data(#"{"statusLine":{"type":"command","command":"cat"}}"#.utf8)
+    try config.write(to: link.settings)
+    try link.configure(helper: URL(fileURLWithPath: ".build/debug/Capture"), enable: true)
+    let root = try JSONSerialization.jsonObject(with: Data(contentsOf: link.settings)) as! [String: Any]
+    let command = (root["statusLine"] as! [String: String])["command"]!
+    let payload = #"{"private":"not-for-cache","rate_limits":{"seven_day":{"used_percentage":10}}}"#
+    let child = Process()
+    child.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
+    child.executableURL = URL(fileURLWithPath: "/bin/sh")
+    child.arguments = ["-c", "printf '%s' '" + payload + "' | " + command]
+    let output = Pipe()
+    child.standardOutput = output
+    try child.run()
+    child.waitUntilExit()
+    check(child.terminationStatus == 0)
+    check(output.fileHandleForReading.readDataToEndOfFile() == Data(payload.utf8))
+    check(link.read()?.limits.first?.display == "90%")
+    let probe = Process()
+    probe.environment = child.environment
+    probe.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    probe.arguments = ["--fixtures", home.path]
+    try probe.run()
+    probe.waitUntilExit()
+    if probe.terminationStatus != 0 { exit(1) }
+}
+
+if CommandLine.arguments.contains("--fixtures") {
+    check(FileManager.default.homeDirectoryForCurrentUser.path == CommandLine.arguments[2])
+    check(try Client.query(.codex).limits.first?.display == "77%")
+    check(try Client.query(.gemini).limits.first?.display == "40%")
+    check(try Client.query(.claude).limits.first?.display == "90%")
+    for agent in Agent.allCases {
+        guard let accounts = try? Client.accounts(agent) else {
+            print("FAIL: Headroom did not use the bundled OpenCodex executable")
+            exit(1)
+        }
+        check(accounts.count == 1 && accounts[0].active)
+        check(accounts[0].limits.map(\.display) == ["95%", "2%"])
+    }
+    exit(0)
+}
+
+codexWeeklyOnly()
+claudePercentages()
+modelGroups()
+try reversibleLink()
+try edgeCases()
+try integration()
+openCodexAccounts()
+try locations()
+print("8 checks passed")
+if CommandLine.arguments.contains("--live") {
+    for agent in Agent.allCases {
+        do {
+            let accounts = try Client.accounts(agent)
+            print(agent.rawValue, accounts.count, "accounts", accounts.filter(\.needsReauth).count, "reauth")
+            for account in accounts where account.active {
+                print("active", account.limits.map { $0.label + " " + $0.display })
+            }
+        } catch QueryError.empty { print(agent.rawValue, "no accounts") }
+    }
+}

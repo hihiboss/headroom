@@ -1,0 +1,219 @@
+import SwiftUI
+import Usage
+
+enum Source: String {
+    case automatic = "자동 (OpenCodex 우선)"
+    case direct = "기본 연결"
+    case openCodex = "OpenCodex"
+}
+
+@MainActor
+final class Dashboard: ObservableObject {
+    @Published var selected = Agent(rawValue: UserDefaults.standard.string(forKey: "selected") ?? "") {
+        didSet { UserDefaults.standard.set(selected?.rawValue, forKey: "selected") }
+    }
+    @Published var enabled = UserDefaults.standard.bool(forKey: "antigravity") {
+        didSet { UserDefaults.standard.set(enabled, forKey: "antigravity") }
+    }
+    @Published var linked = false
+    private var useClaudeStatus = false
+    @Published var readings: [Agent: Reading] = [:]
+    @Published var errors: [Agent: String] = [:]
+    @Published var loading: Set<Agent> = []
+    @Published var now = Date()
+    @Published var linkFailed = false
+    @Published private(set) var command: URL?
+    @Published private(set) var customLocation = UserDefaults.standard.url(forKey: "openCodexLocation")
+
+    func locateOpenCodex() {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: OpenCodexLocation.bundleID)
+            .compactMap(\.bundleURL).first
+        command = OpenCodexLocation.detect(runningApp: app, preferred: customLocation)
+    }
+
+    func setLocation(_ url: URL?) {
+        customLocation = url
+        UserDefaults.standard.set(url, forKey: "openCodexLocation")
+        for agent in Agent.allCases where source(agent) != .direct {
+            pools[agent] = nil
+            pinned[agent] = nil
+            readings[agent] = nil
+            errors[agent] = nil
+        }
+        refresh()
+    }
+    @Published private(set) var pools: [Agent: [QuotaAccount]] = [:]
+    @Published private(set) var pinned: [Agent: String] = [:]
+    @Published private var sources: [Agent: Source] = Dictionary(uniqueKeysWithValues: Agent.allCases.map {
+        let saved = UserDefaults.standard.string(forKey: "source.\($0.rawValue)") ?? ""
+        return ($0, Source(rawValue: saved) ?? .automatic)
+    })
+
+    var needsLocation: Bool {
+        command == nil && Agent.allCases.contains {
+            source($0) != .direct && errors[$0] != nil
+        }
+    }
+
+    func source(_ agent: Agent) -> Source { sources[agent] ?? .direct }
+
+    func changeSource(_ agent: Agent, to source: Source) {
+        guard !loading.contains(agent), self.source(agent) != source else { return }
+        if agent == .claude { useClaudeStatus = false }
+        sources[agent] = source
+        UserDefaults.standard.set(source.rawValue, forKey: "source.\(agent.rawValue)")
+        pools[agent] = nil
+        pinned[agent] = nil
+        readings[agent] = nil
+        errors[agent] = nil
+        if source == .direct && agent == .claude { checkClaude() }
+        else if source != .direct || agent != .gemini || enabled { query(agent) }
+    }
+
+    func account(_ agent: Agent) -> QuotaAccount? {
+        guard let accounts = pools[agent] else { return nil }
+        return accounts.first { $0.id == pinned[agent] }
+            ?? accounts.first(where: \.active)
+            ?? accounts.first { !$0.needsReauth && !$0.paused }
+            ?? accounts.first
+    }
+
+    func setAccounts(_ accounts: [QuotaAccount], for agent: Agent) {
+        pools[agent] = accounts
+        if !accounts.contains(where: { $0.id == pinned[agent] }) { pinned[agent] = nil }
+        readings[agent] = Reading(account(agent)?.limits ?? [])
+    }
+
+    func pick(_ id: String?, for agent: Agent) {
+        pinned[agent] = id
+        readings[agent] = Reading(account(agent)?.limits ?? [], date: readings[agent]?.date ?? now)
+    }
+
+    private var lastRefresh = Date.distantPast
+
+    init(start: Bool = true) {
+        guard start else { return }
+        refresh()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard let self else { break }
+                update()
+            }
+        }
+    }
+
+    func update() {
+        now = Date()
+        if now.timeIntervalSince(lastRefresh) >= 300 { refresh() }
+        else { checkClaude() }
+    }
+
+    func limits(_ agent: Agent) -> [Limit] {
+        readings[agent]?.active(at: now) ?? []
+    }
+
+    func primary(_ agent: Agent) -> Limit? {
+        Limit.primary(in: limits(agent))
+    }
+
+    var menuValues: [(Agent, String)] {
+        let agents = selected.map { [$0] } ?? Agent.allCases.filter { primary($0) != nil }
+        return agents.map { agent in
+            let limit = primary(agent)
+            let prefix = limit?.period == .week ? "주간 " : ""
+            let value = prefix + (limit?.display ?? "—")
+            return (agent, value + (errors[agent] != nil && value != "—" ? "*" : ""))
+        }
+    }
+
+    func checkClaude() {
+        let link = ClaudeLink()
+        linked = link.connected
+        if source(.claude) == .direct || useClaudeStatus {
+            readings[.claude] = linked ? link.read() : nil
+        }
+    }
+
+    func toggleLink() {
+        do {
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Capture")
+            try ClaudeLink().configure(helper: helper, enable: !linked)
+            checkClaude()
+        } catch { linkFailed = true }
+    }
+
+    func refresh() {
+        now = Date()
+        lastRefresh = now
+        locateOpenCodex()
+        checkClaude()
+        query(.codex)
+        if source(.claude) != .direct { query(.claude) }
+        if enabled || source(.gemini) != .direct { query(.gemini) }
+    }
+
+    func query(_ agent: Agent) {
+        guard loading.insert(agent).inserted else { return }
+        let source = self.source(agent)
+        if source != .direct && command == nil { locateOpenCodex() }
+        let executable = command
+        Task {
+            defer {
+                now = Date()
+                loading.remove(agent)
+            }
+            if source != .direct {
+                do {
+                    let accounts = try await Task.detached(priority: .utility) { try Client.accounts(agent, command: executable) }.value
+                    if agent == .claude { useClaudeStatus = false }
+                    setAccounts(accounts, for: agent)
+                    errors[agent] = nil
+                    return
+                } catch {
+                    // Never substitute a different login for an explicitly selected account.
+                    let connected = agent == .codex || (agent == .claude ? linked : enabled)
+                    if source == .openCodex || pinned[agent] != nil || !connected {
+                        switch error {
+                        case QueryError.empty: errors[agent] = "OpenCodex에 등록된 계정이 없습니다."
+                        case QueryError.missing: errors[agent] = "설정에서 OpenCodex 앱이나 실행 파일을 선택하세요."
+                        case QueryError.timeout: errors[agent] = "OpenCodex가 응답하지 않습니다. 다시 시도하세요."
+                        default: errors[agent] = "OpenCodex를 실행하고 설정에서 연결을 확인하세요."
+                        }
+                        return
+                    }
+                }
+            }
+            if agent == .claude {
+                useClaudeStatus = true
+                pools[agent] = nil
+                errors[agent] = nil
+                checkClaude()
+                return
+            }
+            do {
+                let result = try await Task.detached(priority: .utility) { try Client.query(agent) }.value
+                pools[agent] = nil
+                readings[agent] = result
+                errors[agent] = nil
+            } catch QueryError.login {
+                errors[agent] = agent == .codex ? "터미널에서 codex login을 실행하세요." : "터미널에서 agy를 실행해 로그인하세요."
+                readings[agent] = nil
+                if agent == .gemini { enabled = false }
+            } catch QueryError.missing {
+                if source == .automatic && executable == nil {
+                    errors[agent] = "OpenCodex 위치 확인 필요"
+                } else {
+                    errors[agent] = agent == .codex ? "Codex CLI가 필요합니다." : "Antigravity CLI가 필요합니다."
+                }
+            } catch QueryError.empty {
+                errors[agent] = "계정에서 확인할 수 있는 한도가 없습니다."
+                readings[agent] = nil
+            } catch QueryError.timeout {
+                errors[agent] = "응답 시간이 초과되었습니다."
+            } catch {
+                errors[agent] = agent == .codex ? "Codex 로그인과 네트워크를 확인하세요." : "agy 로그인과 버전(1.5.22 이상)을 확인하세요."
+            }
+        }
+    }
+}

@@ -1,0 +1,36 @@
+export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/clang
+export SWIFTPM_MODULECACHE_OVERRIDE := $(CURDIR)/.build/modules
+APP := dist/Headroom.app
+BIN := .build/release
+
+.DEFAULT_GOAL := app
+
+.PHONY: app test icons
+icons:
+	swift "Scripts/Icon.swift"
+	cp ".build/Headroom.iconset/icon_128x128.png" ".build/HeadroomBadge.png"
+
+app: icons
+	swift build --disable-sandbox -c release
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Helpers" "$(APP)/Contents/Resources"
+	cp "Resources/"*.png "$(APP)/Contents/Resources/"
+	cp "Info.plist" "$(APP)/Contents/Info.plist"
+	cp "$(BIN)/Headroom" "$(APP)/Contents/MacOS/Headroom"
+	cp "$(BIN)/Capture" "$(APP)/Contents/Helpers/Capture"
+	cp ".build/HeadroomBadge.png" "$(APP)/Contents/Resources/"
+	iconutil -c icns ".build/Headroom.iconset" -o "$(APP)/Contents/Resources/Headroom.icns"
+	codesign --force --sign - "$(APP)/Contents/Helpers/Capture"
+	codesign --force --sign - "$(APP)"
+	codesign --verify --deep --strict "$(APP)"
+
+test:
+	swift build --disable-sandbox --product Capture
+	swiftc "Sources/Usage/"*.swift "Tests/UsageTests/main.swift" -o ".build/check"
+	".build/check"
+
+.PHONY: preview
+preview: icons
+	swift build --disable-sandbox --target Usage
+	cp "Resources/"*.png ".build/"
+	swiftc -swift-version 6 -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
+	".build/preview"
