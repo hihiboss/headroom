@@ -18,13 +18,15 @@ extension Agent {
 
 struct Panel: View {
     @ObservedObject var model: Dashboard
+    var maxHeight: CGFloat = 720
+    var dismiss: () -> Void = {}
     let openSettings: () -> Void
     @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 11) {
+            HStack(spacing: 8) {
                 HeadroomIcon(size: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Headroom").font(.system(size: 19, weight: .bold, design: .rounded))
@@ -37,28 +39,28 @@ struct Panel: View {
                 }
                 .buttonStyle(.borderless).disabled(!model.loading.isEmpty)
                 .keyboardShortcut("r").help("새로고침 (⌘R)").accessibilityLabel("새로고침")
+                Button(action: dismiss) {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 17))
+                        .symbolRenderingMode(.hierarchical).frame(width: 24, height: 26)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .keyboardShortcut(.cancelAction).help("닫기 (Esc)").accessibilityLabel("닫기")
             }
-            .padding(.horizontal, 18).padding(.vertical, 17)
-            VStack(spacing: 9) {
-                if model.needsLocation {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        Text("OpenCodex 위치를 확인하세요.").font(.callout)
-                        Spacer()
-                        Button("설정 열기") { openSettings() }.controlSize(.small)
-                    }.padding(12).background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                }
-                ForEach(Agent.allCases, id: \.self) { agent in
-                    card(agent)
-                }
-            }.padding(.horizontal, 12)
+            .padding(.horizontal, 17).padding(.vertical, 14)
+            .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                cards.fixedSize(horizontal: false, vertical: true)
+                ScrollView { cards }.scrollBounceBehavior(.basedOnSize)
+            }
             HStack(spacing: 8) {
                 Button { openSettings() } label: {
                     Label("설정", systemImage: "gearshape")
                 }
                 .keyboardShortcut(",").help("설정 (⌘,)")
                 Spacer()
-                Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
+                if !model.visibleAgents.isEmpty {
+                    Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
                 Divider().frame(height: 12)
                 Button { NSApp.terminate(nil) } label: {
                     Image(systemName: "power").frame(width: 18, height: 18)
@@ -67,9 +69,33 @@ struct Panel: View {
             }
             .font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
             .padding(.horizontal, 20).padding(.vertical, 14)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 374)
+        .frame(width: 374).frame(maxHeight: maxHeight)
         .background(scheme == .dark ? Color(white: 0.125) : Color(red: 0.946, green: 0.956, blue: 0.965))
+    }
+
+    private var cards: some View {
+        VStack(spacing: 9) {
+            if model.visibleAgents.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "eye.slash").font(.title2).foregroundStyle(.secondary)
+                    Text("표시 중인 에이전트가 없습니다.").font(.headline)
+                    Button("설정에서 선택…", action: openSettings).controlSize(.small)
+                }.frame(maxWidth: .infinity).padding(.vertical, 20)
+            }
+            if model.needsLocation {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("OpenCodex 위치를 확인하세요.").font(.callout)
+                    Spacer()
+                    Button("설정 열기") { openSettings() }.controlSize(.small)
+                }.padding(12).background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+            }
+            ForEach(model.visibleAgents, id: \.self) { agent in
+                card(agent)
+            }
+        }.padding(.horizontal, 12)
     }
 
     private func card(_ agent: Agent) -> some View {
@@ -125,10 +151,8 @@ struct Panel: View {
             if let accounts = model.pools[agent], accounts.count > 1 {
                 accountPicker(agent, accounts)
             }
-            if limits.count > 4 && expanded {
-                ScrollView { rows(limits, agent) }.frame(height: 165)
-            } else if !limits.isEmpty {
-                rows(Array(limits.prefix(4)), agent)
+            if !limits.isEmpty {
+                rows(expanded ? limits : Array(limits.prefix(4)), agent)
             }
             if limits.count > 4 {
                 Button(expanded ? "접기" : "한도 \(limits.count)개 모두 보기") { expanded.toggle() }

@@ -1,10 +1,68 @@
 import SwiftUI
 import Combine
 
+// Keep the upper edge anchored when new readings change the menu's height.
+struct MenuPlacement {
+    let visible: NSRect
+    let anchor: NSRect
+
+    private var top: CGFloat {
+        min(visible.maxY, max(anchor.minY, visible.minY + 160)) - 6
+    }
+
+    var maximumHeight: CGFloat { min(720, top - visible.minY - 8) }
+
+    func frame(for size: NSSize) -> NSRect {
+        let left = max(visible.minX + 8, min(anchor.midX - size.width / 2, visible.maxX - size.width - 8))
+        let height = min(ceil(size.height), maximumHeight)
+        return NSRect(x: floor(left), y: top - height, width: size.width, height: height)
+    }
+}
+
+// Menu controls must accept the click even while another application has focus.
+private final class MenuHost<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class MenuWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+    private var outsideClick: Any?
+
+    func present() {
+        // Non-activating panels can appear without ever becoming key.
+        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.orderOut(nil)
+        }
+        makeKeyAndOrderFront(nil)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        outsideClick = nil
+        super.orderOut(sender)
+    }
+
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53 || (event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "w") {
+            cancelOperation(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        if isVisible && outsideClick != nil { orderOut(nil) }
+    }
+}
+
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
     private let model: Dashboard
-    private let popover = NSPopover()
+    private let menu = MenuWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
     private var item: NSStatusItem?
     private var subscription: AnyCancellable?
 
@@ -14,14 +72,19 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard item == nil else { return }
+        menu.isReleasedWhenClosed = false
+        menu.isOpaque = false
+        menu.backgroundColor = .clear
+        menu.hasShadow = true
+        menu.level = .popUpMenu
+        menu.animationBehavior = .none
+        menu.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
+
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = status
         status.button?.target = self
         status.button?.action = #selector(toggleMenu(_:))
-        popover.behavior = .transient
-        popover.animates = false
-        let panel = Panel(model: model) { [weak self] in self?.openSettings() }
-        popover.contentViewController = NSHostingController(rootView: panel.fixedSize())
+        status.button?.sendAction(on: .leftMouseDown)
         refreshIcon()
         subscription = model.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshIcon() }
@@ -34,22 +97,50 @@ final class MenuController: NSObject, NSApplicationDelegate {
         item?.button?.toolTip = icon.accessibilityDescription
     }
 
-    var isMenuVisible: Bool { popover.isShown }
+    var isMenuVisible: Bool { menu.isVisible }
 
     @objc func toggleMenu(_ button: NSButton) {
-        if popover.isShown {
-            popover.close()
-        } else {
-            model.update(menuOpened: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if isMenuVisible {
+            closeMenu()
+            return
         }
+        guard let parent = button.window, let screen = parent.screen ?? NSScreen.main else { return }
+        model.update(menuOpened: true)
+        let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
+        let placement = MenuPlacement(visible: screen.visibleFrame, anchor: anchor)
+        let window = menu
+        let content = Panel(model: model, maxHeight: placement.maximumHeight, dismiss: { [weak self] in
+            self?.closeMenu()
+        }, openSettings: { [weak self] in
+            self?.openSettings()
+        })
+        .fixedSize()
+        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak window] size in
+            guard let window, size.width > 0, size.height > 0 else { return }
+            let frame = placement.frame(for: size)
+            if window.frame != frame { window.setFrame(frame, display: true) }
+        }
+        let view = MenuHost(rootView: content)
+        let size = view.fittingSize
+        view.sizingOptions = []
+        window.contentView = view
+        window.setFrame(placement.frame(for: size), display: true)
+        window.present()
+    }
+
+    func closeMenu() {
+        menu.orderOut(nil)
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        closeMenu()
     }
 
     func openSettings() {
-        // Finish the button event before tearing down its popover or changing key windows.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.popover.close()
+            self.closeMenu()
             SettingsWindow.show(self.model)
         }
     }

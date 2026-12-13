@@ -3,7 +3,10 @@ import SwiftUI
 import Usage
 
 let app = NSApplication.shared
-var model = Dashboard(start: false)
+let testDomain = "headroom.tests." + UUID().uuidString
+let testDefaults = UserDefaults(suiteName: testDomain)!
+defer { testDefaults.removePersistentDomain(forName: testDomain) }
+var model = Dashboard(start: false, defaults: testDefaults)
 model.locateOpenCodex()
 let date = Date()
 let reset = Int(date.timeIntervalSince1970)
@@ -62,7 +65,7 @@ let missing = MenuValue(.codex, limit: Limit("주간", remaining: 0, reset: nil)
 precondition(missing.weekly && !missing.countdown && missing.text == "0%")
 let live = CommandLine.arguments.contains("--live")
 if live {
-    model = Dashboard(start: false)
+    model = Dashboard(start: false, defaults: testDefaults)
     model.refresh()
     let deadline = Date().addingTimeInterval(45)
     while !model.loading.isEmpty && Date() < deadline {
@@ -95,6 +98,30 @@ for scheme in [ColorScheme.light, .dark] {
 }
 
 if !live {
+    let limited = Panel(model: model, maxHeight: 360) {}
+    let shortView = NSHostingView(rootView: limited.fixedSize())
+    precondition(shortView.fittingSize.height <= 360 && shortView.fittingSize.height > 300)
+    try capture(limited.environment(\.colorScheme, .dark), file: "compact")
+    let suiteName = "headroom.preview." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let filtered = Dashboard(start: false, defaults: defaults)
+    filtered.readings = model.readings
+    filtered.selected = .gemini
+    filtered.setVisible(false, for: .gemini)
+    precondition(filtered.selected == nil && filtered.menuValues.map(\.agent) == [.codex, .claude])
+    let restored = Dashboard(start: false, defaults: defaults)
+    precondition(restored.visibleAgents == [.codex, .claude])
+    try capture(Panel(model: filtered) {}, file: "two-agents")
+    for agent in Agent.allCases { filtered.setVisible(false, for: agent) }
+    precondition(filtered.visibleAgents.isEmpty && filtered.menuValues.isEmpty)
+    try capture(Panel(model: filtered) {}, file: "all-hidden")
+    filtered.setVisible(true, for: .claude)
+    precondition(filtered.menuValues.map(\.agent) == [.claude])
+    filtered.setVisible(false, for: .claude)
+    filtered.refresh()
+    precondition(filtered.loading.isEmpty)
+    print("Height cap, visibility, menu filtering and persistence passed")
     model.now = date
     model.setAccounts(recent, for: .codex)
     try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "accounts")
@@ -117,11 +144,12 @@ if !live {
     }.frame(width: 374).environment(\.colorScheme, .dark), file: "limits")
 }
 
-// Deliver a click to the footer in the preview's own popover. No system mouse events.
-@MainActor func clickSettings() {
+// Only send events to the preview process, never the system mouse.
+@MainActor func clickMenu(close: Bool = false) {
     guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }),
           let view = window.contentView else { fatalError("Cannot find the menu panel") }
-    let point = view.convert(NSPoint(x: 52, y: view.isFlipped ? view.bounds.height - 23 : 23), to: nil)
+    let y = close ? view.bounds.height - 38 : 23
+    let point = view.convert(NSPoint(x: close ? 345 : 52, y: view.isFlipped ? view.bounds.height - y : y), to: nil)
     func click(_ type: NSEvent.EventType) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
@@ -155,7 +183,10 @@ if CommandLine.arguments.contains("--window-test") {
     button.performClick(nil)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(controller.isMenuVisible)
-    clickSettings()
+    guard let popup = app.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }) else { fatalError("Missing menu") }
+    print("Menu frame", popup.frame, "on screen", popup.screen?.visibleFrame.contains(popup.frame) == true)
+    precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
+    clickMenu()
     RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     precondition(!controller.isMenuVisible, "Clicking Settings should dismiss the menu")
     let settings = app.windows.filter { $0.title == "Headroom 설정" }
@@ -168,12 +199,56 @@ if CommandLine.arguments.contains("--window-test") {
         button.performClick(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         precondition(controller.isMenuVisible)
-        clickSettings()
+        clickMenu()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         precondition(!controller.isMenuVisible && window.isVisible)
         precondition(app.windows.filter { $0.title == "Headroom 설정" }.count == 1)
         window.close()
     }
+    func reopen() {
+        button.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        precondition(controller.isMenuVisible)
+    }
+    reopen()
+    clickMenu(close: true)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    precondition(!controller.isMenuVisible, "Dismiss button")
+    for key: UInt16 in [53, 13] {
+        reopen()
+        let char = key == 53 ? "\u{1b}" : "w"
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: key == 53 ? [] : .command,
+                                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.windowNumber,
+                                     context: nil, characters: char, charactersIgnoringModifiers: char,
+                                     isARepeat: false, keyCode: key)!
+        precondition(popup.performKeyEquivalent(with: event) && !controller.isMenuVisible)
+    }
+    reopen()
+    button.performClick(nil)
+    precondition(!controller.isMenuVisible, "Second status click")
+    if !live {
+        reopen()
+        let top = popup.frame.maxY
+        for agent in Agent.allCases { model.setVisible(false, for: agent) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let folded = popup.frame
+        precondition(folded.maxY == top && folded.height < 300)
+        for agent in Agent.allCases { model.setVisible(true, for: agent) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        precondition(popup.frame.maxY == top && popup.frame.height > folded.height)
+        precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
+        controller.closeMenu()
+    }
+    for screen in [NSRect(x: -1280, y: 100, width: 1280, height: 496),
+                   NSRect(x: 1900, y: -800, width: 1920, height: 960)] {
+        for x in [screen.minX, screen.midX, screen.maxX - 10] {
+            let layout = MenuPlacement(visible: screen, anchor: NSRect(x: x, y: screen.maxY, width: 10, height: 24))
+            let large = layout.frame(for: NSSize(width: 374, height: 1900))
+            let small = layout.frame(for: NSSize(width: 374, height: 210))
+            precondition(screen.contains(large) && screen.contains(small) && large.maxY == small.maxY)
+        }
+    }
+    print("Close button, Escape, Command-W, toggle and display bounds passed")
     host.close()
     print("10 Settings button clicks, dismissals and window reuses passed")
 }

@@ -24,9 +24,25 @@ enum Source: String {
 
 @MainActor
 final class Dashboard: ObservableObject {
-    @Published var selected = Agent(rawValue: UserDefaults.standard.string(forKey: "selected") ?? "") {
-        didSet { UserDefaults.standard.set(selected?.rawValue, forKey: "selected") }
+    private let defaults: UserDefaults
+    @Published var selected: Agent? {
+        didSet { defaults.set(selected?.rawValue, forKey: "selected") }
     }
+    @Published private(set) var hidden: Set<Agent>
+    var visibleAgents: [Agent] { Agent.allCases.filter { !hidden.contains($0) } }
+
+    func setVisible(_ visible: Bool, for agent: Agent) {
+        guard hidden.contains(agent) == visible else { return }
+        if visible {
+            hidden.remove(agent)
+            if lastRefresh != nil { refreshAgent(agent) }
+        } else {
+            if selected == agent { selected = nil }
+            hidden.insert(agent)
+        }
+        defaults.set(hidden.map(\.rawValue).sorted(), forKey: "hiddenAgents")
+    }
+
     @Published var enabled = UserDefaults.standard.bool(forKey: "antigravity") {
         didSet { UserDefaults.standard.set(enabled, forKey: "antigravity") }
     }
@@ -66,7 +82,7 @@ final class Dashboard: ObservableObject {
     })
 
     var needsLocation: Bool {
-        command == nil && Agent.allCases.contains {
+        command == nil && visibleAgents.contains {
             source($0) != .direct && errors[$0] != nil
         }
     }
@@ -111,7 +127,12 @@ final class Dashboard: ObservableObject {
 
     private var lastRefresh: Date?
 
-    init(start: Bool = true) {
+    init(start: Bool = true, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let disabled = Set((defaults.stringArray(forKey: "hiddenAgents") ?? []).compactMap(Agent.init(rawValue:)))
+        hidden = disabled
+        let saved = Agent(rawValue: defaults.string(forKey: "selected") ?? "")
+        selected = saved.flatMap { disabled.contains($0) ? nil : $0 }
         guard start else { return }
         refresh()
         Task { [weak self] in
@@ -149,13 +170,16 @@ final class Dashboard: ObservableObject {
     }
 
     var menuValues: [MenuValue] {
-        let agents = selected.map { [$0] } ?? Agent.allCases.filter { primary($0) != nil }
+        let agents = visibleAgents.filter { agent in
+            selected.map { $0 == agent } ?? (primary(agent) != nil)
+        }
         return agents.map { agent in
             MenuValue(agent, limit: primary(agent), now: now, stale: errors[agent] != nil)
         }
     }
 
     func checkClaude() {
+        guard !hidden.contains(.claude) else { return }
         let link = ClaudeLink()
         linked = link.connected
         if source(.claude) == .direct || useClaudeStatus {
@@ -175,14 +199,20 @@ final class Dashboard: ObservableObject {
         now = Date()
         lastRefresh = now
         locateOpenCodex()
-        checkClaude()
-        query(.codex)
-        if source(.claude) != .direct { query(.claude) }
-        if enabled || source(.gemini) != .direct { query(.gemini) }
+        for agent in visibleAgents { refreshAgent(agent) }
+    }
+
+    private func refreshAgent(_ agent: Agent) {
+        if agent == .claude {
+            checkClaude()
+            if source(agent) == .direct { return }
+        }
+        if agent == .gemini && source(agent) == .direct && !enabled { return }
+        query(agent)
     }
 
     func query(_ agent: Agent) {
-        guard loading.insert(agent).inserted else { return }
+        guard !hidden.contains(agent), loading.insert(agent).inserted else { return }
         let source = self.source(agent)
         if source != .direct && command == nil { locateOpenCodex() }
         let executable = command
@@ -194,11 +224,13 @@ final class Dashboard: ObservableObject {
             if source != .direct {
                 do {
                     let accounts = try await Task.detached(priority: .utility) { try Client.accounts(agent, command: executable) }.value
+                    guard !hidden.contains(agent) else { return }
                     if agent == .claude { useClaudeStatus = false }
                     setAccounts(accounts, for: agent)
                     errors[agent] = nil
                     return
                 } catch {
+                    guard !hidden.contains(agent) else { return }
                     // Keep known pools and fixed displays on the same source after a failed read.
                     let connected = agent == .codex || (agent == .claude ? linked : enabled)
                     if source == .openCodex || pinned[agent] != nil || (pools[agent]?.count ?? 0) > 1 || !connected {

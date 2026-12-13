@@ -82,7 +82,7 @@ struct SettingsPanel: View {
                 }.padding(9)
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text("사용량 출처").font(.headline)
+                Text("에이전트 표시 및 사용량 출처").font(.headline)
                 GroupBox {
                     VStack(spacing: 0) {
                         ForEach(Agent.allCases, id: \.self) { agent in
@@ -91,7 +91,7 @@ struct SettingsPanel: View {
                         }
                     }.padding(.horizontal, 9)
                 }
-                Text("자동 모드는 OpenCodex를 먼저 조회하고, 연결할 수 없을 때 기존 연결을 사용합니다.")
+                Text("표시를 끄면 메뉴 막대와 팝업에서 숨기고 자동 조회를 멈춥니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             GroupBox {
@@ -103,7 +103,7 @@ struct SettingsPanel: View {
                     Spacer()
                     Picker("표시 대상", selection: $model.selected) {
                         Text("전체").tag(nil as Agent?)
-                        ForEach(Agent.allCases, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
+                        ForEach(model.visibleAgents, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
                     }.labelsHidden().frame(width: 150)
                 }.padding(9)
             }
@@ -148,11 +148,11 @@ struct SettingsPanel: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(agent.rawValue).fontWeight(.medium)
                 Text(status(agent)).font(.caption).foregroundStyle(.secondary)
-                if agent == .claude && (model.linked || model.source(agent) == .direct) {
+                if !model.hidden.contains(agent) && agent == .claude && (model.linked || model.source(agent) == .direct) {
                     Button(model.linked ? "상태 표시줄 연결 해제…" : "상태 표시줄 연결…") { confirm = true }
                         .buttonStyle(.link).font(.caption)
                 }
-                if agent == .gemini && (model.enabled || model.source(agent) == .direct) {
+                if !model.hidden.contains(agent) && agent == .gemini && (model.enabled || model.source(agent) == .direct) {
                     Button(model.enabled ? "agy 조회 중지" : "agy 조회 시작") {
                         model.enabled.toggle()
                         if model.enabled { model.query(.gemini) }
@@ -171,11 +171,18 @@ struct SettingsPanel: View {
                 Text("자동").tag(Source.automatic)
                 Text("OpenCodex만").tag(Source.openCodex)
                 Text(agent == .claude ? "상태 표시줄" : "기본 CLI").tag(Source.direct)
-            }.labelsHidden().frame(width: 150)
-        }.padding(.vertical, 9).disabled(model.loading.contains(agent))
+            }.labelsHidden().frame(width: 132)
+                .disabled(model.hidden.contains(agent) || model.loading.contains(agent))
+            Toggle("\(agent.rawValue) 표시", isOn: Binding(
+                get: { !model.hidden.contains(agent) },
+                set: { model.setVisible($0, for: agent) }
+            ))
+            .toggleStyle(.switch).controlSize(.small).labelsHidden().help("\(agent.rawValue) 사용량 표시")
+        }.padding(.vertical, 9)
     }
 
     private func status(_ agent: Agent) -> String {
+        if model.hidden.contains(agent) { return "표시 꺼짐" }
         if model.loading.contains(agent) { return "조회 중…" }
         if model.source(agent) != .direct && model.command == nil && model.readings[agent] == nil {
             return "OpenCodex 위치 확인 필요"
