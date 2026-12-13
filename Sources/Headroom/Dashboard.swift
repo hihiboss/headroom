@@ -1,18 +1,32 @@
 import SwiftUI
 import Usage
 
+extension Limit {
+    func suffix(_ mode: DisplayMode) -> String {
+        mode == .used && remaining != nil ? "사용" : "남음"
+    }
+
+    func detail(_ mode: DisplayMode) -> String {
+        // A remaining count without a total cannot be converted to usage.
+        display(mode) + (remaining == nil && count != nil ? " 남음" : "")
+    }
+}
+
 struct MenuValue: Equatable, Sendable {
     let agent: Agent
     let weekly: Bool
     let countdown: Bool
     let text: String
+    let description: String
 
-    init(_ agent: Agent, limit: Limit?, now: Date, stale: Bool = false) {
+    init(_ agent: Agent, limit: Limit?, now: Date, mode: Limit.DisplayMode = .remaining, stale: Bool = false) {
         self.agent = agent
         weekly = limit?.period == .week
         let wait = limit?.waitTime(at: now)
         countdown = wait != nil
-        text = (wait ?? limit?.display ?? "—") + (stale && limit != nil ? "*" : "")
+        text = (wait ?? limit?.display(mode) ?? "—") + (stale && limit != nil ? "*" : "")
+        let suffix = countdown ? "후 초기화" : limit?.suffix(mode)
+        description = agent.rawValue + (weekly ? " 주간 " : " ") + text + (suffix.map { " " + $0 } ?? "")
     }
 }
 
@@ -27,6 +41,9 @@ final class Dashboard: ObservableObject {
     private let defaults: UserDefaults
     @Published var selected: Agent? {
         didSet { defaults.set(selected?.rawValue, forKey: "selected") }
+    }
+    @Published var displayMode: Limit.DisplayMode {
+        didSet { defaults.set(displayMode.rawValue, forKey: "displayMode") }
     }
     @Published private(set) var hidden: Set<Agent>
     var visibleAgents: [Agent] { Agent.allCases.filter { !hidden.contains($0) } }
@@ -129,6 +146,7 @@ final class Dashboard: ObservableObject {
 
     init(start: Bool = true, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        displayMode = Limit.DisplayMode(rawValue: defaults.string(forKey: "displayMode") ?? "") ?? .remaining
         let disabled = Set((defaults.stringArray(forKey: "hiddenAgents") ?? []).compactMap(Agent.init(rawValue:)))
         hidden = disabled
         let saved = Agent(rawValue: defaults.string(forKey: "selected") ?? "")
@@ -174,7 +192,7 @@ final class Dashboard: ObservableObject {
             selected.map { $0 == agent } ?? (primary(agent) != nil)
         }
         return agents.map { agent in
-            MenuValue(agent, limit: primary(agent), now: now, stale: errors[agent] != nil)
+            MenuValue(agent, limit: primary(agent), now: now, mode: displayMode, stale: errors[agent] != nil)
         }
     }
 

@@ -105,16 +105,27 @@ struct SettingsPanel: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             GroupBox {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("메뉴 막대").font(.headline)
-                        Text("5시간 한도를 우선 표시합니다.").font(.callout).foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("한도 표시").font(.headline)
+                        Spacer()
+                        Picker("한도 표시", selection: $model.displayMode) {
+                            Text("사용량").tag(Limit.DisplayMode.used)
+                            Text("남은 사용량").tag(Limit.DisplayMode.remaining)
+                        }.labelsHidden().pickerStyle(.segmented).frame(width: 162)
                     }
-                    Spacer()
-                    Picker("표시 대상", selection: $model.selected) {
-                        Text("전체").tag(nil as Agent?)
-                        ForEach(model.visibleAgents, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
-                    }.labelsHidden().frame(width: 150)
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("메뉴 막대").font(.headline)
+                            Text("5시간 한도를 우선 표시합니다.").font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("표시 대상", selection: $model.selected) {
+                            Text("전체").tag(nil as Agent?)
+                            ForEach(model.visibleAgents, id: \.self) { agent in Text(agent.rawValue).tag(Optional(agent)) }
+                        }.labelsHidden().frame(width: 162)
+                    }
                 }.padding(9)
             }
             GroupBox {

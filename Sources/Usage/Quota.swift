@@ -66,10 +66,20 @@ public struct Limit: Codable, Sendable, Equatable {
         return "\(minutes)분"
     }
 
-    public var display: String {
-        if let remaining {
-            if remaining > 0 && remaining < 1 { return "<1%" }
-            return "\(Int(remaining.nextUp.rounded(.down)))%"
+    public enum DisplayMode: String, Sendable {
+        case remaining, used
+    }
+
+    public func percentage(_ mode: DisplayMode) -> Double? {
+        remaining.map { mode == .used ? 100 - $0 : $0 }
+    }
+
+    public var display: String { display(.remaining) }
+
+    public func display(_ mode: DisplayMode) -> String {
+        if let value = percentage(mode) {
+            if value > 0 && value < 1 { return "<1%" }
+            return "\(Int(value.nextUp.rounded(.down)))%"
         }
         return count.map { "\($0)회" } ?? "—"
     }

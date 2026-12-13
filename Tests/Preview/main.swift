@@ -73,12 +73,25 @@ model.setAccounts(Quota.accounts(Data(#"""
 {"accounts":[{"id":"d","provider":"google-antigravity","type":"oauth","active":true,"quota":{"customWindows":[{"label":"Gem","percent":8,"resetAt":\#(reset+5100)},{"label":"Gem (Weekly)","percent":33,"resetAt":\#(reset+270000)}]}}]}
 """#.utf8), agent: .gemini), for: .gemini)
 precondition(model.menuValues.map { $0.text } == ["78%", "9%", "92%"])
+precondition(model.displayMode == .remaining)
+precondition(Mark.status([]).isTemplate && !Mark.menu.isTemplate)
+let status = Mark.status(model.menuValues)
+precondition(status.isTemplate && status.accessibilityDescription?.contains("Codex 78% 남음") == true)
+model.displayMode = .used
+precondition(model.menuValues.map(\.text) == ["22%", "91%", "8%"])
+precondition(Dashboard(start: false, defaults: testDefaults).displayMode == .used)
+precondition(Mark.status(model.menuValues).accessibilityDescription?.contains("Codex 22% 사용") == true)
+let countOnly = Limit("모델 한도", remaining: nil, count: 12, reset: nil)
+precondition(countOnly.detail(.used) == "12회 남음")
+precondition(MenuValue(.gemini, limit: countOnly, now: date, mode: .used).description == "Antigravity 12회 남음")
+model.displayMode = .remaining
 for agent in Agent.allCases {
     precondition(agent.artwork(dark: false).isValid && agent.artwork(dark: true).isValid)
 }
 let zero = Limit("주간", remaining: 0, reset: date.addingTimeInterval(3600))
 let countdown = MenuValue(.codex, limit: zero, now: date)
 precondition(countdown.weekly && countdown.countdown && countdown.text == "1시간")
+precondition(MenuValue(.codex, limit: zero, now: date, mode: .used) == countdown)
 let missing = MenuValue(.codex, limit: Limit("주간", remaining: 0, reset: nil), now: date)
 precondition(missing.weekly && !missing.countdown && missing.text == "0%")
 let live = CommandLine.arguments.contains("--live")
@@ -116,6 +129,9 @@ for scheme in [ColorScheme.light, .dark] {
 }
 
 if !live {
+    model.displayMode = .used
+    try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "used")
+    model.displayMode = .remaining
     let limited = Panel(model: model, maxHeight: 360) {}
     let shortView = NSHostingView(rootView: limited.fixedSize())
     precondition(shortView.fittingSize.height <= 360 && shortView.fittingSize.height > 300)

@@ -25,6 +25,18 @@ func modelGroups() {
     check(limits.last?.label == "Claude")
 }
 
+func usageDisplay() {
+    for (remaining, used) in [(100.0, "0%"), (99.6, "<1%"), (85.1, "14%"), (0.4, "99%"), (0, "100%")] {
+        let limit = Limit("5시간", remaining: remaining, reset: nil)
+        check(limit.display(.used) == used)
+        check(limit.percentage(.remaining) == remaining)
+        check(limit.percentage(.used) == 100 - remaining)
+    }
+    let count = Limit("모델 한도", remaining: nil, count: 12, reset: nil)
+    check(count.display(.used) == "12회" && count.percentage(.used) == nil)
+    check(Limit("주간", remaining: nil, reset: nil).display(.used) == "—")
+}
+
 func reversibleLink() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -293,6 +305,7 @@ if CommandLine.arguments.contains("--fixtures") {
 codexWeeklyOnly()
 claudePercentages()
 modelGroups()
+usageDisplay()
 try reversibleLink()
 try edgeCases()
 try integration()
@@ -300,7 +313,7 @@ openCodexAccounts()
 try locations()
 resetCountdown()
 accountIdentity()
-print("10 checks passed")
+print("11 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {

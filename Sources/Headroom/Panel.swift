@@ -136,10 +136,10 @@ struct Panel: View {
                                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(.red)
                                 .accessibilityLabel(wait + " 후 초기화")
                         } else {
-                            Text(value.display).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
+                            Text(value.display(model.displayMode)).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle((value.remaining ?? 100) <= 10 ? Color.red : .primary)
                             if value.period == .week { weeklyIcon }
-                            Text(value.period == .fiveHours ? "5시간 남음" : "남음")
+                            Text((value.period == .fiveHours ? "5시간 " : "") + value.suffix(model.displayMode))
                                 .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }.help(value.label + " 기준")
@@ -216,7 +216,7 @@ struct Panel: View {
             ForEach(accounts) { account in
                 let summary = accountLimits(account, agent).map { limit in
                     let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
-                    let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.display
+                    let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.detail(model.displayMode)
                     return label + " " + amount
                 }.joined(separator: "  ")
                 let status = account.needsReauth ? "재인증 필요" : summary
@@ -249,7 +249,7 @@ struct Panel: View {
                     else { Text(value.label).lineLimit(1) }
                     if let wait = value.waitTime(at: model.now) {
                         Label(wait, systemImage: "clock.arrow.circlepath")
-                    } else { Text(value.display).monospacedDigit() }
+                    } else { Text(value.detail(model.displayMode)).monospacedDigit() }
                 } else { Text(other.needsReauth ? "재인증 필요" : "—") }
             }
             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 5)
@@ -319,7 +319,7 @@ struct Panel: View {
                             Text(limit.label).fontWeight(.medium).lineLimit(1).help(limit.label)
                         }
                         if limits.count > 1 {
-                            Text(limit.display).monospacedDigit().fontWeight(.semibold)
+                            Text(limit.detail(model.displayMode)).monospacedDigit().fontWeight(.semibold)
                                 .foregroundStyle((limit.remaining ?? 100) <= 10 ? Color.red : .primary)
                         }
                         Spacer(minLength: 1)
@@ -333,7 +333,7 @@ struct Panel: View {
                                 .help(reset.formatted(date: .long, time: .shortened))
                         }
                     }.font(.system(size: 11))
-                    if let value = limit.remaining {
+                    if let value = limit.percentage(model.displayMode) {
                         Capsule().fill(.primary.opacity(0.08)).frame(height: 6)
                             .overlay(alignment: .leading) {
                                 GeometryReader { geo in

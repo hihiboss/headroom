@@ -12,11 +12,57 @@ extension Agent {
               let image = NSImage(contentsOf: url) else { return NSImage() }
         return image
     }
+
+    // Draw only the glyph. The app artwork includes an opaque tile behind it.
+    fileprivate func drawStatusGlyph(at x: CGFloat) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: x, y: 0)
+        context.setFillColor(NSColor.black.cgColor)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        switch self {
+        case .codex:
+            context.move(to: CGPoint(x: 5, y: 4))
+            context.addCurve(to: CGPoint(x: 5, y: 14), control1: CGPoint(x: -1, y: 5), control2: CGPoint(x: 0, y: 13))
+            context.addCurve(to: CGPoint(x: 15, y: 14), control1: CGPoint(x: 6, y: 19), control2: CGPoint(x: 14, y: 19))
+            context.addCurve(to: CGPoint(x: 15, y: 4), control1: CGPoint(x: 21, y: 14), control2: CGPoint(x: 21, y: 5))
+            context.addCurve(to: CGPoint(x: 5, y: 4), control1: CGPoint(x: 14, y: 1), control2: CGPoint(x: 6, y: 1))
+            context.fillPath()
+            context.setBlendMode(.clear)
+            context.setLineWidth(1.6)
+            context.addLines(between: [CGPoint(x: 6, y: 12.5), CGPoint(x: 8, y: 10), CGPoint(x: 6, y: 7.5)])
+            context.move(to: CGPoint(x: 10.5, y: 7.5))
+            context.addLine(to: CGPoint(x: 14, y: 7.5))
+            context.strokePath()
+        case .claude:
+            context.translateBy(x: 10, y: 10)
+            context.setLineWidth(1.7)
+            for angle in [10, 51, 83, 115, 149, 180, 211, 231, 264, 289, 318, 347] {
+                let radians = CGFloat(angle) * .pi / 180
+                context.move(to: .zero)
+                context.addLine(to: CGPoint(x: 7.5 * cos(radians), y: 7.5 * sin(radians)))
+            }
+            context.strokePath()
+        case .gemini:
+            context.move(to: CGPoint(x: 1, y: 3))
+            context.addCurve(to: CGPoint(x: 10, y: 18), control1: CGPoint(x: 6, y: 9), control2: CGPoint(x: 5, y: 18))
+            context.addCurve(to: CGPoint(x: 19, y: 3), control1: CGPoint(x: 15, y: 18), control2: CGPoint(x: 14, y: 9))
+            context.addCurve(to: CGPoint(x: 10, y: 10), control1: CGPoint(x: 17, y: -1), control2: CGPoint(x: 15, y: 10))
+            context.addCurve(to: CGPoint(x: 1, y: 3), control1: CGPoint(x: 5, y: 10), control2: CGPoint(x: 3, y: -1))
+            context.fillPath()
+        }
+    }
 }
 
 enum Mark {
     @MainActor static func status(_ values: [MenuValue]) -> NSImage {
-        guard !values.isEmpty else { return menu }
+        guard !values.isEmpty else {
+            let gauge = NSImage(systemSymbolName: "speedometer", accessibilityDescription: "Headroom")!
+            gauge.isTemplate = true
+            return gauge
+        }
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let entries = values.map { value in
             let icons = [value.weekly ? "calendar" : nil, value.countdown ? "clock.arrow.circlepath" : nil].compactMap { $0 }
@@ -25,31 +71,24 @@ enum Mark {
         }
         let width = entries.reduce(CGFloat.zero) { $0 + $1.3 + 29 + CGFloat($1.1.count * 16) } - 8
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
-            let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             var x: CGFloat = 0
             for (agent, icons, value, textWidth) in entries {
-                let rect = NSRect(x: x, y: 0, width: 20, height: 20)
-                NSGraphicsContext.saveGraphicsState()
-                let iconRect = agent == .claude ? rect.insetBy(dx: 2, dy: 2) : rect
-                if agent == .claude { NSBezierPath(roundedRect: iconRect, xRadius: 4, yRadius: 4).addClip() }
-                agent.artwork(dark: dark).draw(in: iconRect)
-                NSGraphicsContext.restoreGraphicsState()
+                agent.drawStatusGlyph(at: x)
                 for name in icons {
                     let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-                        .applying(.init(paletteColors: [.labelColor]))
+                        .applying(.init(paletteColors: [.black]))
                     let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
                     icon?.draw(in: NSRect(x: x + 21, y: 3, width: 14, height: 14))
                     x += 16
                 }
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
                 value.draw(at: NSPoint(x: x + 21, y: (20 - value.size(withAttributes: attrs).height) / 2), withAttributes: attrs)
                 x += 29 + textWidth
             }
             return true
         }
-        image.accessibilityDescription = values.map {
-            $0.agent.rawValue + ($0.weekly ? " 주간 " : " ") + $0.text + ($0.countdown ? " 후 초기화" : " 남음")
-        }.joined(separator: ", ")
+        image.isTemplate = true
+        image.accessibilityDescription = values.map(\.description).joined(separator: ", ")
         return image
     }
 
