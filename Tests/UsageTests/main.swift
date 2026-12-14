@@ -84,6 +84,37 @@ func rejectLinkedStorage() throws {
     } catch ClaudeLink.LinkError.unsupported {}
     check(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
     check(!fm.fileExists(atPath: link.settings.path))
+    do {
+        _ = try link.removeBackups()
+        fatalError("Linked storage must not be cleaned")
+    } catch ClaudeLink.LinkError.unsupported {}
+}
+
+func backupRetention() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let link = ClaudeLink(home: home)
+    check(try link.removeBackups() == 0)
+    try fm.createDirectory(at: link.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    func backup() -> URL {
+        link.directory.appendingPathComponent("settings-before-\(UUID().uuidString).json")
+    }
+    let old = backup(), recent = backup(), folder = backup(), symlink = backup()
+    let other = link.directory.appendingPathComponent("settings-before-personal.json")
+    for url in [old, recent, other, link.snapshot, link.capture] {
+        try Data("sample".utf8).write(to: url)
+    }
+    try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+    try fm.createSymbolicLink(at: symlink, withDestinationURL: other)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: old.path)
+    check(try link.removeBackups(olderThan: Date(timeIntervalSince1970: 2)) == 1)
+    check(!fm.fileExists(atPath: old.path) && fm.fileExists(atPath: recent.path))
+    check(try link.removeBackups() == 1)
+    check(!fm.fileExists(atPath: recent.path))
+    for url in [folder, symlink, other, link.snapshot, link.capture] {
+        check(fm.fileExists(atPath: url.path))
+    }
 }
 
 func edgeCases() throws {
@@ -163,12 +194,27 @@ func locations() throws {
     let other = dir.appendingPathComponent("opencodex")
     try fm.createSymbolicLink(at: other, withDestinationURL: cli)
     check(OpenCodexLocation.detect(runningApp: bundle, preferred: other)?.path == other.path)
+    for permissions in [0o720, 0o707, 0o4700] {
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: cli.path)
+        check(OpenCodexLocation.command(at: bundle) == nil)
+        check(OpenCodexLocation.command(at: other) == nil)
+    }
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+    try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: bin.path)
+    check(OpenCodexLocation.command(at: other) == nil)
+    do {
+        _ = try Client.accounts(.codex, command: other)
+        fatalError("A cached command must be checked again before launch")
+    } catch QueryError.missing {}
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.path)
     check(OpenCodexLocation.detect(preferred: bundle)?.path == cli.path)
     check(OpenCodexLocation.command(at: URL(fileURLWithPath: "/bin/sh")) == nil)
     check(OpenCodexLocation.detect(preferred: dir.appendingPathComponent("missing")) == nil)
     let folder = dir.appendingPathComponent("ocx")
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
     check(OpenCodexLocation.command(at: folder) == nil)
+    check(!CLITrust.directory("relative/bin"))
+    check(!CLITrust.directory(dir.path + ":/usr/bin"))
 }
 
 func accountIdentity() {
@@ -241,6 +287,9 @@ func integration() throws {
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
     }
     try fixture("codex", #"""
+    test -z "${HEADROOM_TEST_SECRET-}${NODE_OPTIONS-}${OPENAI_API_KEY-}"
+    test -n "$HOME"
+    case ":$PATH:" in *":$HOME/untrusted:"*) exit 1;; esac
     test "$1" = app-server
     read -r init
     printf '%s\n' '{"id":1,"result":{}}'
@@ -306,7 +355,13 @@ func integration() throws {
     check(output.fileHandleForReading.readDataToEndOfFile() == Data(payload.utf8))
     check(link.read()?.limits.first?.display == "90%")
     let probe = Process()
-    probe.environment = child.environment
+    let unsafe = home.appendingPathComponent("untrusted")
+    try fm.createDirectory(at: unsafe, withIntermediateDirectories: false)
+    try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: unsafe.path)
+    probe.environment = child.environment!.merging([
+        "HEADROOM_TEST_SECRET": "fixture", "NODE_OPTIONS": "fixture", "OPENAI_API_KEY": "fixture",
+        "PATH": unsafe.path + ":/usr/bin:/bin"
+    ]) { _, new in new }
     probe.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
     probe.arguments = ["--fixtures", home.path]
     try probe.run()
@@ -338,13 +393,14 @@ modelGroups()
 usageDisplay()
 try reversibleLink()
 try rejectLinkedStorage()
+try backupRetention()
 try edgeCases()
 try integration()
 openCodexAccounts()
 try locations()
 resetCountdown()
 accountIdentity()
-print("12 checks passed")
+print("13 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {

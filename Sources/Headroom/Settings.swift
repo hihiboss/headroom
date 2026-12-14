@@ -39,6 +39,7 @@ struct SettingsPanel: View {
     @ObservedObject private var updates = Updates.shared
     @State private var invalidSelection = false
     @State private var confirm = false
+    @State private var confirmBackupDeletion = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -103,6 +104,17 @@ struct SettingsPanel: View {
                 }
                 Text("표시를 끄면 메뉴 막대와 팝업에서 숨기고 자동 조회를 멈춥니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text("Claude Code 설정 백업 보관 기간")
+                    Spacer()
+                    Picker("보관 기간", selection: $model.backupDays) {
+                        ForEach(Dashboard.retentionOptions, id: \.self) { Text("\($0)일").tag($0) }
+                    }.labelsHidden().frame(width: 82)
+                    Button("백업 삭제…") { confirmBackupDeletion = true }
+                }
+                if let notice = model.backupNotice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
             }
             GroupBox {
                 VStack(spacing: 10) {
@@ -158,16 +170,23 @@ struct SettingsPanel: View {
         }
         .padding(20).frame(width: 468)
         .background(Color(nsColor: .windowBackgroundColor))
-        .alert("OpenCodex 실행 파일을 찾지 못했습니다.", isPresented: $invalidSelection) {
+        .alert("Claude Code 설정 백업을 모두 삭제할까요?", isPresented: $confirmBackupDeletion) {
+            Button("취소", role: .cancel) {}
+            Button("모두 삭제", role: .destructive) { model.cleanBackups(all: true) }
+        } message: {
+            Text("Headroom이 저장한 설정 백업은 복구할 수 없습니다. 현재 설정과 사용량 기록은 유지합니다.")
+        }
+        .alert("OpenCodex 실행 파일을 사용할 수 없습니다.", isPresented: $invalidSelection) {
             Button("확인") {}
         } message: {
-            Text("OpenCodex.app 또는 실행 가능한 ocx, opencodex 파일을 선택하세요.")
+            Text("OpenCodex.app 또는 ocx, opencodex 파일을 선택하세요. 파일과 경로의 소유자 및 쓰기 권한을 확인하세요.")
         }
         .alert(model.linked ? "Claude Code 연결을 해제할까요?" : "Claude Code 상태 표시줄을 연결할까요?", isPresented: $confirm) {
             Button("취소", role: .cancel) {}
             Button(model.linked ? "연결 해제" : "연결") { model.toggleLink() }
         } message: {
-            Text(model.linked ? "기존 상태 표시줄 명령을 복원하고 사용량 기록을 삭제합니다." : "~/.claude/settings.json을 백업한 뒤 기존 상태 표시줄 명령 앞에 Headroom을 추가합니다. 한도와 시각만 기록합니다. 연결 후 Claude Code를 다시 시작하세요.")
+            let action = model.linked ? "기존 상태 표시줄 명령을 복원하고 사용량 기록을 삭제합니다." : "기존 상태 표시줄 명령 앞에 Headroom을 추가합니다. 사용량 기록에는 한도와 시각만 저장합니다. 연결 후 Claude Code를 다시 시작하세요."
+            Text("변경 전에 ~/.claude/settings.json 전체를 백업합니다. 백업 보관 기간은 \(model.backupDays)일입니다.\n\n\(action)")
         }
         .alert("상태 표시줄 설정을 변경할 수 없습니다.", isPresented: $model.linkFailed) {
             Button("확인") {}

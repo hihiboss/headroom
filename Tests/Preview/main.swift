@@ -25,6 +25,12 @@ let testDomain = "headroom.tests." + UUID().uuidString
 let testDefaults = UserDefaults(suiteName: testDomain)!
 defer { testDefaults.removePersistentDomain(forName: testDomain) }
 var model = Dashboard(start: false, defaults: testDefaults)
+precondition(model.backupDays == 30)
+model.backupDays = 7
+precondition(Dashboard(start: false, defaults: testDefaults).backupDays == 7)
+testDefaults.set(-1, forKey: "backupDays")
+precondition(Dashboard(start: false, defaults: testDefaults).backupDays == 30)
+model.backupDays = 30
 model.locateOpenCodex()
 let date = Date()
 let reset = Int(date.timeIntervalSince1970)

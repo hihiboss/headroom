@@ -5,6 +5,37 @@ public enum QueryError: Error {
     case missing, unavailable, login, timeout, empty
 }
 
+enum CLITrust {
+    // Check the location of a shim as well as the file it ultimately launches.
+    static func executable(_ url: URL) -> Bool {
+        guard url.isFileURL, FileManager.default.isExecutableFile(atPath: url.path) else { return false }
+        let target = url.resolvingSymlinksInPath()
+        var info = stat()
+        guard lstat(target.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == 0 || info.st_uid == geteuid(), info.st_mode & 0o6022 == 0 else { return false }
+        return directory(url.deletingLastPathComponent().path) && parents(target.deletingLastPathComponent())
+    }
+
+    static func directory(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.contains(":") else { return false }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        return parents(url) && parents(url.resolvingSymlinksInPath())
+    }
+
+    private static func parents(_ url: URL) -> Bool {
+        var dir = url
+        while dir.path != "/" {
+            var info = stat()
+            // macOS uses the admin group (80) for /Applications and Homebrew.
+            guard stat(dir.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                  info.st_uid == 0 || info.st_uid == geteuid(),
+                  info.st_mode & 0o002 == 0, info.st_mode & 0o020 == 0 || info.st_gid == 80 else { return false }
+            dir.deleteLastPathComponent()
+        }
+        return true
+    }
+}
+
 public enum Client {
     static var directories: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -17,7 +48,7 @@ public enum Client {
     private static func executable(_ name: String) throws -> URL {
         for dir in directories where dir.hasPrefix("/") {
             let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+            if CLITrust.executable(url) { return url }
         }
         throw QueryError.missing
     }
@@ -58,7 +89,8 @@ public enum Client {
         let task = Process()
         let rpc = agent == .codex && openCodex == nil
         if let openCodex {
-            task.executableURL = openCodex
+            guard let command = OpenCodexLocation.command(at: openCodex) else { throw QueryError.missing }
+            task.executableURL = command
             task.arguments = switch query {
             case .list: ["account", "list", agent.provider, "--quota", "--json"]
             case .current: ["account", "current", agent.provider, "--json"]
@@ -70,10 +102,14 @@ public enum Client {
             task.arguments = rpc ? ["app-server"] : ["usage", "--json"]
         }
         task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        var env = ProcessInfo.processInfo.environment
-        var path = directories.filter { $0.hasPrefix("/") }
-        if let openCodex { path.insert(openCodex.deletingLastPathComponent().path, at: 0) }
-        env["PATH"] = path.joined(separator: ":")
+        let allowed = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"]
+        var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
+        env["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
+        var path = directories
+        if openCodex != nil, let command = task.executableURL {
+            path.insert(command.deletingLastPathComponent().path, at: 0)
+        }
+        env["PATH"] = path.filter(CLITrust.directory).joined(separator: ":")
         task.environment = env
         let input = Pipe(), output = Pipe(), errors = Pipe()
         task.standardInput = input

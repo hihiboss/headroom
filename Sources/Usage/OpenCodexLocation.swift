@@ -13,9 +13,7 @@ public enum OpenCodexLocation {
             guard ["ocx", "opencodex"].contains(location.lastPathComponent) else { return nil }
             candidate = location
         }
-        guard FileManager.default.isExecutableFile(atPath: candidate.path),
-              (try? candidate.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        else { return nil }
+        guard CLITrust.executable(candidate) else { return nil }
         return candidate
     }
 

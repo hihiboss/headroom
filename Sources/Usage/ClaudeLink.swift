@@ -47,6 +47,32 @@ public struct ClaudeLink: Sendable {
 
     public enum LinkError: Error { case unsupported, changed }
 
+    public func removeBackups(olderThan cutoff: Date? = nil) throws -> Int {
+        // Keep deletion relative to the opened directory, even if its path changes.
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ENOENT { return 0 }
+            throw LinkError.unsupported
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
+            throw LinkError.unsupported
+        }
+        var count = 0
+        let prefix = "settings-before-"
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            guard name.hasPrefix(prefix), name.hasSuffix(".json"),
+                  UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(5))) != nil else { continue }
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw LinkError.changed }
+            guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else { continue }
+            if let cutoff, Double(info.st_mtimespec.tv_sec) >= cutoff.timeIntervalSince1970 { continue }
+            guard unlinkat(fd, name, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            count += 1
+        }
+        return count
+    }
+
     public func configure(helper: URL, enable: Bool) throws {
         let fm = FileManager.default
         guard (try? fm.destinationOfSymbolicLink(atPath: settings.path)) == nil,
