@@ -70,6 +70,11 @@ final class Dashboard: ObservableObject {
     @Published var loading: Set<Agent> = []
     @Published var now = Date()
     @Published var linkFailed = false
+    static let retentionOptions = [7, 30, 90]
+    @Published var backupDays: Int {
+        didSet { defaults.set(backupDays, forKey: "backupDays") }
+    }
+    @Published private(set) var backupNotice: String?
     @Published private(set) var command: URL?
     @Published private(set) var customLocation = UserDefaults.standard.url(forKey: "openCodexLocation")
 
@@ -146,17 +151,25 @@ final class Dashboard: ObservableObject {
 
     init(start: Bool = true, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let days = defaults.integer(forKey: "backupDays")
+        backupDays = Self.retentionOptions.contains(days) ? days : 30
         displayMode = Limit.DisplayMode(rawValue: defaults.string(forKey: "displayMode") ?? "") ?? .remaining
         let disabled = Set((defaults.stringArray(forKey: "hiddenAgents") ?? []).compactMap(Agent.init(rawValue:)))
         hidden = disabled
         let saved = Agent(rawValue: defaults.string(forKey: "selected") ?? "")
         selected = saved.flatMap { disabled.contains($0) ? nil : $0 }
         guard start else { return }
+        cleanBackups()
         refresh()
         Task { [weak self] in
+            var lastCleanup = Date()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 guard let self else { break }
+                if Date().timeIntervalSince(lastCleanup) >= 86_400 {
+                    cleanBackups()
+                    lastCleanup = Date()
+                }
                 update()
             }
         }
@@ -209,8 +222,19 @@ final class Dashboard: ObservableObject {
         do {
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Capture")
             try ClaudeLink().configure(helper: helper, enable: !linked)
+            backupNotice = nil
             checkClaude()
         } catch { linkFailed = true }
+    }
+
+    func cleanBackups(all: Bool = false) {
+        let cutoff = all ? nil : Date().addingTimeInterval(-Double(backupDays) * 86_400)
+        do {
+            let count = try ClaudeLink().removeBackups(olderThan: cutoff)
+            backupNotice = all ? (count == 0 ? "삭제할 백업이 없습니다." : "백업 \(count)개를 삭제했습니다.") : nil
+        } catch {
+            backupNotice = "백업을 정리하지 못했습니다. Headroom 폴더의 권한을 확인하세요."
+        }
     }
 
     func refresh() {

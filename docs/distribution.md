@@ -2,7 +2,7 @@
 
 ## GitHub Releases
 
-`main`에 반영된 커밋에 `vX.Y.Z` 형식의 정식 버전 태그를 붙여 푸시합니다. 예를 들어 최신 버전이 1.5.0이면 다음과 같이 배포합니다.
+PR에서 `security`와 `tests` 검사를 통과하고 검토 대화를 해결한 뒤 `main`에 병합합니다. 저장소 소유자만 `vX.Y.Z` 형식의 릴리스 태그를 만들 수 있습니다. 태그는 변경하거나 삭제할 수 없으므로 커밋과 버전을 먼저 확인하세요. 예를 들어 최신 버전이 1.5.0이면 다음과 같이 배포합니다.
 
 ```sh
 git switch main
@@ -11,11 +11,13 @@ git tag -a "v1.5.1" -m "Headroom 1.5.1"
 git push origin "v1.5.1"
 ```
 
-[Release 워크플로](https://github.com/hihiboss/headroom/actions/workflows/release.yml)는 보안 검사와 테스트를 통과하면 Apple Silicon과 Intel을 지원하는 앱을 빌드합니다. 버전은 태그에서 가져오고 빌드 번호는 이전 업데이트 목록을 기준으로 올립니다. 소스의 `Info.plist`는 수정할 필요가 없습니다.
+[Release 워크플로](https://github.com/hihiboss/headroom/actions/workflows/release.yml)에서 검사 결과와 태그의 커밋을 확인하세요. 소유자가 **Review deployments**에서 `release`를 선택하고 승인해야 빌드와 서명이 시작됩니다. 태그를 만든 소유자가 직접 승인할 수 있습니다. 승인 절차는 관리자도 건너뛸 수 없습니다.
+
+워크플로는 Apple Silicon과 Intel을 지원하는 앱을 빌드합니다. 버전은 태그에서 가져오고 빌드 번호는 이전 업데이트 목록을 기준으로 올립니다. 소스의 `Info.plist`는 수정할 필요가 없습니다.
 
 앱은 [최신 업데이트 목록](https://github.com/hihiboss/headroom/releases/latest/download/appcast.xml)을 읽습니다. 목록에는 해당 태그의 ZIP 주소가 들어갑니다. 워크플로는 이전 목록과 새 파일의 서명을 검증하고 ZIP과 목록을 함께 게시한 뒤 공개 다운로드를 원본과 비교합니다.
 
-이미 게시한 태그, ZIP, `appcast.xml`은 수정하지 마세요. 게시된 버전을 고칠 때는 더 높은 버전의 태그를 푸시하세요. 게시 전에 실패한 경우에는 원인과 릴리스 초안 유무를 먼저 확인하세요.
+GitHub는 변경 방지 설정을 켠 뒤 게시한 릴리스의 태그와 첨부 파일을 잠급니다. 이미 게시한 버전을 고칠 때는 더 높은 버전의 태그를 푸시하세요. 게시 전에 실패한 경우에는 원인과 릴리스 초안 유무를 먼저 확인하세요.
 
 ## 서명 설정
 
