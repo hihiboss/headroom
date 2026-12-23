@@ -35,8 +35,14 @@ public struct QuotaAccount: Sendable, Identifiable {
 extension Quota {
     public static func accounts(_ data: Data, agent: Agent,
                                 current: () -> Data? = { nil }, timeline: () -> Data? = { nil }) -> [QuotaAccount] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
-              let rows = root["accounts"] as? [Object] else { return [] }
+        guard let root = object(data) else { return [] }
+        return accounts(root, agent: agent, current: { current().flatMap(object) },
+                        timeline: { timeline().flatMap(object) })
+    }
+
+    static func accounts(_ root: Object, agent: Agent,
+                         current: () -> Object?, timeline: () -> Object?) -> [QuotaAccount] {
+        guard let rows = root["accounts"] as? [Object] else { return [] }
         var seen = Set<String>()
         var accounts = rows.compactMap { row -> QuotaAccount? in
             guard row["provider"] as? String == agent.provider,
@@ -96,23 +102,23 @@ extension Quota {
         if direct {
             // In direct mode OpenCodex reports the saved pool choice even though it is not in use.
             activeID = "__main__"
-        } else if accounts.count > 1, let snapshot = current(),
-                  let result = try? JSONSerialization.jsonObject(with: snapshot) as? Object,
+        } else if accounts.count > 1, let result = current(),
                   result["provider"] as? String == agent.provider,
                   result["type"] as? String == (agent == .codex ? "codex" : "oauth"),
                   let id = result["activeId"] {
             activeID = id as? String
         }
-        if agent == .codex, !direct, accounts.count > 1, let data = timeline(),
-           let usage = recentCodexUsage(data, now: Date()) {
+        if agent == .codex, !direct, accounts.count > 1, let result = timeline(),
+           let usage = recentCodexUsage(result, now: Date()) {
             let matching = accounts.indices.filter { accounts[$0].usageLabel == usage.label }
             if matching.count == 1 { accounts[matching[0]].recentUse = usage.minute }
         }
-        let names = Dictionary(grouping: accounts, by: \.name)
+        var names = [String: Int]()
+        for account in accounts { names[account.name, default: 0] += 1 }
         for i in accounts.indices {
             accounts[i].active = accounts[i].id == activeID
             // Only disambiguate identical masked names. The tag stays the same after a reorder.
-            if (names[accounts[i].name]?.count ?? 0) > 1 {
+            if names[accounts[i].name, default: 0] > 1 {
                 let tag = SHA256.hash(data: Data(accounts[i].id.utf8)).prefix(2)
                 accounts[i].name += " · " + tag.map { String(format: "%02X", $0) }.joined()
             }
@@ -121,9 +127,8 @@ extension Quota {
     }
 
     // Only use a uniquely identified account in the latest non-empty minute. No request logs.
-    static func recentCodexUsage(_ data: Data, now: Date) -> (label: String, minute: Date)? {
-        guard let result = try? JSONSerialization.jsonObject(with: data) as? Object,
-              result["grouping"] as? String == "modelAccount", result["metric"] as? String == "total",
+    static func recentCodexUsage(_ result: Object, now: Date) -> (label: String, minute: Date)? {
+        guard result["grouping"] as? String == "modelAccount", result["metric"] as? String == "total",
               result["aggregation"] as? String == "sum", number(result["bucketSeconds"]) == 60,
               number(result["missingMeasurements"]) == 0, result["truncated"] as? Bool == false,
               let end = date(result["end"]), (-60...60).contains(end.timeIntervalSince(now)),
@@ -131,8 +136,8 @@ extension Quota {
         var latest: Date?
         var labels = Set<String>()
         for row in rows where row["provider"] as? String == Agent.codex.provider {
-            guard let points = row["points"] as? [Double], Double(points.count) == number(result["buckets"]) else { return nil }
-            guard let index = points.lastIndex(where: { $0 > 0 }) else { continue }
+            guard let points = row["points"] as? [NSNumber], Double(points.count) == number(result["buckets"]) else { return nil }
+            guard let index = points.lastIndex(where: { $0.doubleValue > 0 }) else { continue }
             let minute = end.addingTimeInterval(-60 * Double(points.count - index))
             if minute > (latest ?? .distantPast) {
                 latest = minute

@@ -2,6 +2,8 @@ export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/clang
 export SWIFTPM_MODULECACHE_OVERRIDE := $(CURDIR)/.build/modules
 APP := dist/Headroom.app
 BIN := $(if $(filter 1,$(UNIVERSAL)),.build/universal,.build/release)
+UI_SOURCES := "Sources/Headroom/Updates.swift" "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" \
+              "Sources/Headroom/MenuController.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift"
 
 .DEFAULT_GOAL := app
 
@@ -44,11 +46,19 @@ test:
 	swiftc "Sources/Usage/"*.swift "Tests/UsageTests/main.swift" -o ".build/check"
 	".build/check"
 
+.PHONY: test-memory
+test-memory: test
+	swift build --force-resolved-versions -c release --target Headroom
+	swiftc -O -whole-module-optimization -swift-version 6 -target "$(shell uname -m)-apple-macosx14.0" \
+		-F ".build/release" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/release" \
+		-I ".build/release/Modules" ".build/release/Usage.build/"*.swift.o $(UI_SOURCES) "Tests/Memory/main.swift" -o ".build/memory"
+	".build/check" --memory
+
 .PHONY: preview
 preview: icons
 	swift build --force-resolved-versions --target Headroom
 	cp "Resources/"*.png ".build/"
-	swiftc -swift-version 6 -F ".build/debug" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/debug" -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o "Sources/Headroom/Updates.swift" "Sources/Headroom/Panel.swift" "Sources/Headroom/Settings.swift" "Sources/Headroom/MenuController.swift" "Sources/Headroom/Mark.swift" "Sources/Headroom/Dashboard.swift" "Tests/Preview/main.swift" -o ".build/preview"
+	swiftc -swift-version 6 -F ".build/debug" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/debug" -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o $(UI_SOURCES) "Tests/Preview/main.swift" -o ".build/preview"
 	".build/preview"
 
 .PHONY: test-updates test-release

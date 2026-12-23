@@ -8,9 +8,7 @@ extension Agent {
         case .claude: "ClaudeCode"
         case .gemini: "Antigravity"
         }
-        guard let url = Bundle.main.url(forResource: file, withExtension: "png"),
-              let image = NSImage(contentsOf: url) else { return NSImage() }
-        return image
+        return NSImage(named: file) ?? NSImage()
     }
 
     // Draw only the glyph. The app artwork includes an opaque tile behind it.

@@ -12,20 +12,31 @@ struct HeadroomIcon: View {
 
 @MainActor
 enum SettingsWindow {
+    private final class Window: NSWindow {
+        override func close() {
+            super.close()
+            contentViewController = nil
+        }
+    }
+
     private static var window: NSWindow?
 
     static func show(_ model: Dashboard) {
-        if window == nil {
+        if window?.contentViewController == nil {
             let controller = NSHostingController(rootView: SettingsPanel(model: model,
                 maxHeight: (NSScreen.main?.visibleFrame.height ?? 760) - 48))
             controller.sizingOptions = [.preferredContentSize]
-            let panel = NSWindow(contentViewController: controller)
-            panel.styleMask = [.titled, .closable, .miniaturizable]
-            panel.title = "Headroom 설정"
-            panel.isReleasedWhenClosed = false
-            panel.collectionBehavior = .moveToActiveSpace
-            panel.center()
-            window = panel
+            if let window {
+                window.contentViewController = controller
+            } else {
+                let panel = Window(contentViewController: controller)
+                panel.styleMask = [.titled, .closable, .miniaturizable]
+                panel.title = "Headroom 설정"
+                panel.isReleasedWhenClosed = false
+                panel.collectionBehavior = .moveToActiveSpace
+                panel.center()
+                window = panel
+            }
         }
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate()
@@ -43,10 +54,11 @@ struct SettingsPanel: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            settings.fixedSize(horizontal: false, vertical: true)
-            ScrollView { settings }.scrollBounceBehavior(.basedOnSize)
-        }.frame(width: 468).frame(maxHeight: maxHeight)
+        ScrollView { settings }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: 468)
+            .frame(maxHeight: maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var settings: some View {

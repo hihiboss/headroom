@@ -5,6 +5,29 @@ public enum QueryError: Error {
     case missing, unavailable, login, timeout, empty
 }
 
+// Some CLIs leave stdout open after the response. Frame UTF-8 JSON incrementally
+// so we can parse it once, without waiting for EOF or re-reading earlier chunks.
+struct JSONFrame {
+    private var depth = 0
+    private var quoted = false
+    private var escaped = false
+
+    mutating func append(_ bytes: ArraySlice<UInt8>) -> Bool {
+        for byte in bytes {
+            if escaped { escaped = false; continue }
+            if byte == UInt8(ascii: "\"") { quoted.toggle(); continue }
+            if quoted { escaped = byte == UInt8(ascii: "\\"); continue }
+            switch byte {
+            case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+            case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+            default: continue
+            }
+            if depth == 0 { return true }
+        }
+        return false
+    }
+}
+
 enum CLITrust {
     // Check the location of a shim as well as the file it ultimately launches.
     static func executable(_ url: URL) -> Bool {
@@ -59,22 +82,16 @@ public enum Client {
             guard let reading = ClaudeLink().read() else { throw QueryError.empty }
             return reading
         }
-        let data = try run(agent)
-        let limits: [Limit]
-        if agent == .codex {
-            let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            limits = Quota.codex(result ?? [:])
-        } else {
-            limits = Quota.antigravity(data)
-        }
+        let result = try run(agent)
+        let limits = agent == .codex ? Quota.codex(result) : Quota.antigravity(result)
         guard !limits.isEmpty else { throw QueryError.empty }
         return Reading(limits)
     }
 
     public static func accounts(_ agent: Agent, command: URL? = OpenCodexLocation.detect()) throws -> [QuotaAccount] {
         guard let command else { throw QueryError.missing }
-        let data = try run(agent, openCodex: command)
-        let accounts = Quota.accounts(data, agent: agent, current: {
+        let list = try run(agent, openCodex: command)
+        let accounts = Quota.accounts(list, agent: agent, current: {
             try? run(agent, openCodex: command, query: .current)
         }, timeline: {
             try? run(agent, openCodex: command, query: .timeline)
@@ -85,61 +102,51 @@ public enum Client {
 
     private enum AccountQuery { case list, current, timeline }
 
-    private static func run(_ agent: Agent, openCodex: URL? = nil, query: AccountQuery = .list) throws -> Data {
-        let task = Process()
+    private static func run(_ agent: Agent, openCodex: URL? = nil, query: AccountQuery = .list) throws -> Quota.Object {
+        let command: URL
+        let arguments: [String]
         let rpc = agent == .codex && openCodex == nil
         if let openCodex {
-            guard let command = OpenCodexLocation.command(at: openCodex) else { throw QueryError.missing }
-            task.executableURL = command
-            task.arguments = switch query {
+            guard let trusted = OpenCodexLocation.command(at: openCodex) else { throw QueryError.missing }
+            command = trusted
+            arguments = switch query {
             case .list: ["account", "list", agent.provider, "--quota", "--json"]
             case .current: ["account", "current", agent.provider, "--json"]
             case .timeline: ["companion", "timeline", "--hours", "6", "--bucket-minutes", "1",
                              "--grouping", "modelAccount", "--metric", "total", "--aggregation", "sum", "--json"]
             }
         } else {
-            task.executableURL = try executable(rpc ? "codex" : "agy")
-            task.arguments = rpc ? ["app-server"] : ["usage", "--json"]
+            command = try executable(rpc ? "codex" : "agy")
+            arguments = rpc ? ["app-server"] : ["usage", "--json"]
         }
-        task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         let allowed = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"]
         var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
         env["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
         var path = directories
-        if openCodex != nil, let command = task.executableURL {
+        if openCodex != nil {
             path.insert(command.deletingLastPathComponent().path, at: 0)
         }
         env["PATH"] = path.filter(CLITrust.directory).joined(separator: ":")
-        task.environment = env
-        let input = Pipe(), output = Pipe(), errors = Pipe()
-        task.standardInput = input
-        task.standardOutput = output
-        task.standardError = errors
-        try task.run()
-        defer {
-            try? input.fileHandleForWriting.close()
-            if task.isRunning { task.terminate() }
-        }
-        func send(_ message: String) throws {
-            try input.fileHandleForWriting.write(contentsOf: Data((message + "\n").utf8))
-        }
+        let child = try CLIProcess(command, arguments: arguments, environment: env, rpc: rpc)
         if rpc {
-            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"headroom","version":"1.3"}}}"#)
+            try child.send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"headroom","version":"1.3"}}}"#)
         }
         let end = ProcessInfo.processInfo.systemUptime + (query == .list ? 18 : 4)
         var buffer = Data()
-        var fds = [output, errors].map { pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0) }
+        var frame = JSONFrame()
+        var fds = [child.output, child.errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
         var bytes = [UInt8](repeating: 0, count: 16384)
         while ProcessInfo.processInfo.systemUptime < end {
             guard poll(&fds, 2, 300) > 0 else { continue }
             for i in [1, 0] where fds[i].revents != 0 {
                 let size = Darwin.read(fds[i].fd, &bytes, bytes.count)
+                if size < 0 && errno == EINTR { continue }
                 if size <= 0 {
                     fds[i].fd = -1
                     if i == 0 { throw QueryError.unavailable }
                     continue
                 }
-                let chunk = Data(bytes.prefix(size))
+                let chunk = bytes.prefix(size)
                 if openCodex == nil && agent == .gemini {
                     let s = String(decoding: chunk, as: UTF8.self).lowercased()
                     if ["authentication required", "accounts.google.com", "not logged in", "authentication failed"].contains(where: s.contains) {
@@ -147,16 +154,20 @@ public enum Client {
                     }
                 }
                 guard i == 0 else { continue }
-                buffer.append(chunk)
-                guard buffer.count < 2_000_000 else { throw QueryError.unavailable }
+                guard buffer.count + size < 2_000_000 else { throw QueryError.unavailable }
+                let added = buffer.endIndex
+                buffer.append(bytes, count: size)
                 if !rpc {
-                    if (try? JSONSerialization.jsonObject(with: buffer)) != nil { return buffer }
-                    continue
+                    guard frame.append(chunk) else { continue }
+                    guard let json = try? JSONSerialization.jsonObject(with: buffer) else { throw QueryError.unavailable }
+                    return json as? Quota.Object ?? [:]
                 }
-                while let split = buffer.firstIndex(of: 10) {
-                    let line = buffer[..<split]
-                    buffer.removeSubrange(...split)
-                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                // Search only new bytes and discard complete RPC lines in one operation.
+                var start = buffer.startIndex
+                for split in buffer[added...].indices where buffer[split] == 10 {
+                    let line = buffer[start..<split]
+                    start = split + 1
+                    guard let obj = Quota.object(line),
                           let id = obj["id"] as? Int else { continue }
                     guard let result = obj["result"] as? [String: Any] else {
                         let error = String(describing: obj["error"]).lowercased()
@@ -164,12 +175,13 @@ public enum Client {
                         throw QueryError.unavailable
                     }
                     if id == 1 {
-                        try send(#"{"method":"initialized","params":{}}"#)
-                        try send(#"{"id":2,"method":"account/rateLimits/read","params":{}}"#)
+                        try child.send(#"{"method":"initialized","params":{}}"#)
+                        try child.send(#"{"id":2,"method":"account/rateLimits/read","params":{}}"#)
                     } else if id == 2 {
-                        return try JSONSerialization.data(withJSONObject: result)
+                        return result
                     }
                 }
+                if start != buffer.startIndex { buffer.removeSubrange(..<start) }
             }
         }
         throw QueryError.timeout

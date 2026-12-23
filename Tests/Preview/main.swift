@@ -141,6 +141,10 @@ if !live {
     let limited = Panel(model: model, maxHeight: 360) {}
     let shortView = NSHostingView(rootView: limited.fixedSize())
     precondition(shortView.fittingSize.height <= 360 && shortView.fittingSize.height > 300)
+    let shortSettings = NSHostingView(rootView: SettingsPanel(model: model, maxHeight: 360))
+    precondition(shortSettings.fittingSize.height <= 360 && shortSettings.fittingSize.height > 300)
+    let tallSettings = NSHostingView(rootView: SettingsPanel(model: model, maxHeight: 1200))
+    precondition(tallSettings.fittingSize.height > 450 && tallSettings.fittingSize.height < 1200)
     try capture(limited.environment(\.colorScheme, .dark), file: "compact")
     let suiteName = "headroom.preview." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -220,35 +224,41 @@ if CommandLine.arguments.contains("--window-test") {
     host.contentView = button
     host.orderFrontRegardless()
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    button.performClick(nil)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-    precondition(controller.isMenuVisible)
-    guard let popup = app.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }) else { fatalError("Missing menu") }
-    print("Menu frame", popup.frame, "on screen", popup.screen?.visibleFrame.contains(popup.frame) == true)
-    precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
-    clickMenu()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-    precondition(!controller.isMenuVisible, "Clicking Settings should dismiss the menu")
-    let settings = app.windows.filter { $0.title == "Headroom 설정" }
-    precondition(settings.count == 1 && settings[0].isVisible)
-    let window = settings[0]
-    print("Settings content:", window.contentLayoutRect.size)
-    precondition(window.contentLayoutRect.width >= 468 && window.contentLayoutRect.height >= 450)
-    window.close()
-    for _ in 0..<9 {
-        button.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        precondition(controller.isMenuVisible)
-        clickMenu()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        precondition(!controller.isMenuVisible && window.isVisible)
-        precondition(app.windows.filter { $0.title == "Headroom 설정" }.count == 1)
-        window.close()
-    }
     func reopen() {
         button.performClick(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         precondition(controller.isMenuVisible)
+    }
+    func exerciseSettings() -> (NSWindow, NSWindow) {
+        let hosts = NSHashTable<AnyObject>.weakObjects()
+        let popup = autoreleasepool { () -> NSWindow in
+            reopen()
+            guard let popup = app.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }) else { fatalError("Missing menu") }
+            hosts.add(popup.contentView!)
+            precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
+            clickMenu()
+            return popup
+        }
+        autoreleasepool { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+        precondition(!controller.isMenuVisible, "Clicking Settings should dismiss the menu")
+        precondition(hosts.allObjects.isEmpty, "The hidden menu must release its hosting view")
+        let settings = app.windows.filter { $0.title == "Headroom 설정" }
+        precondition(settings.count == 1 && settings[0].isVisible)
+        let window = settings[0]
+        precondition(window.contentLayoutRect.width >= 468 && window.contentLayoutRect.height >= 450)
+        autoreleasepool {
+            hosts.add(window.contentViewController!)
+            hosts.add(window.contentView!)
+            window.close()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        precondition(hosts.allObjects.isEmpty, "Closed settings must release the hosting controller and view")
+        return (popup, window)
+    }
+    let (popup, window) = exerciseSettings()
+    for _ in 1..<10 {
+        let (nextPopup, nextWindow) = exerciseSettings()
+        precondition(nextPopup === popup && nextWindow === window)
     }
     reopen()
     clickMenu(close: true)
@@ -300,5 +310,5 @@ if CommandLine.arguments.contains("--window-test") {
     }
     print("Close button, Escape, Command-W, toggle and display bounds passed")
     host.close()
-    print("10 Settings button clicks, dismissals and window reuses passed")
+    print("10 Settings button clicks, dismissals, host releases and window reuses passed")
 }

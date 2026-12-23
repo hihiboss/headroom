@@ -53,6 +53,7 @@ open "dist/Headroom.app"
 ```
 
 - `make test`로 임시 계정과 CLI를 사용한 테스트를 실행합니다.
+- `make test-memory`는 임시 계정과 CLI로 메뉴 막대를 100회 새로고침해 예열합니다. 이후 864회 연속 새로고침 전후에 앱의 힙과 물리 메모리 사용량, 열린 파일 디스크립터 수를 비교합니다. 864회는 5분 주기로 3일간 조회하는 횟수입니다. 조회 사이의 대기 시간은 생략합니다.
 - `make test-updates`로 예시 화면과 업데이트 설정을 검증합니다.
 - `make test-release`로 임시 키를 사용해 연속 두 버전의 서명과 검증을 테스트합니다.
 - [보안 검사와 제보](SECURITY.md) · [서명 및 배포](docs/distribution.md)

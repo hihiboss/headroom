@@ -49,10 +49,8 @@ struct Panel: View {
             }
             .padding(.horizontal, 17).padding(.vertical, 14)
             .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits(in: .vertical) {
-                cards.fixedSize(horizontal: false, vertical: true)
-                ScrollView { cards }.scrollBounceBehavior(.basedOnSize)
-            }
+            ScrollView { cards }
+                .scrollBounceBehavior(.basedOnSize)
             HStack(spacing: 8) {
                 Button { openSettings() } label: {
                     Label("설정", systemImage: "gearshape")

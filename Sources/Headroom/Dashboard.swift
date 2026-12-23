@@ -201,11 +201,11 @@ final class Dashboard: ObservableObject {
     }
 
     var menuValues: [MenuValue] {
-        let agents = visibleAgents.filter { agent in
-            selected.map { $0 == agent } ?? (primary(agent) != nil)
-        }
-        return agents.map { agent in
-            MenuValue(agent, limit: primary(agent), now: now, mode: displayMode, stale: errors[agent] != nil)
+        Agent.allCases.compactMap { agent in
+            guard !hidden.contains(agent), selected == nil || selected == agent else { return nil }
+            let limit = primary(agent)
+            guard limit != nil || selected == agent else { return nil }
+            return MenuValue(agent, limit: limit, now: now, mode: displayMode, stale: errors[agent] != nil)
         }
     }
 

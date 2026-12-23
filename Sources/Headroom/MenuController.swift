@@ -51,6 +51,8 @@ private final class MenuWindow: NSPanel {
         outsideClick = nil
         localClick = nil
         super.orderOut(sender)
+        // The next presentation builds a new host. Stop observing the dashboard while hidden.
+        contentView = nil
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
@@ -72,17 +74,9 @@ private final class MenuWindow: NSPanel {
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
     private let model: Dashboard
-    private let menu = MenuWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                                  backing: .buffered, defer: false)
-    private var item: NSStatusItem?
-    private var subscription: AnyCancellable?
-
-    init(model: Dashboard) {
-        self.model = model
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        guard item == nil else { return }
+    private lazy var menu: MenuWindow = {
+        let menu = MenuWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: true)
         menu.isReleasedWhenClosed = false
         menu.isOpaque = false
         menu.backgroundColor = .clear
@@ -90,7 +84,19 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.level = .popUpMenu
         menu.animationBehavior = .none
         menu.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        return menu
+    }()
+    private var item: NSStatusItem?
+    private var subscription: AnyCancellable?
+    private var iconUpdatePending = false
+    private var displayedValues: [MenuValue]?
 
+    init(model: Dashboard) {
+        self.model = model
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard item == nil else { return }
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = status
         status.button?.target = self
@@ -99,12 +105,19 @@ final class MenuController: NSObject, NSApplicationDelegate {
         Updates.shared.start()
         refreshIcon()
         subscription = model.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshIcon() }
+            // A single refresh changes several published properties before the next run loop.
+            guard let self, !self.iconUpdatePending else { return }
+            self.iconUpdatePending = true
+            DispatchQueue.main.async { [weak self] in self?.refreshIcon() }
         }
     }
 
     private func refreshIcon() {
-        let icon = Mark.status(model.menuValues)
+        iconUpdatePending = false
+        let values = model.menuValues
+        guard values != displayedValues else { return }
+        displayedValues = values
+        let icon = Mark.status(values)
         item?.button?.image = icon
         item?.button?.toolTip = icon.accessibilityDescription
     }
