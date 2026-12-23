@@ -12,7 +12,7 @@ struct JSONFrame {
     private var quoted = false
     private var escaped = false
 
-    mutating func append(_ bytes: ArraySlice<UInt8>) -> Bool {
+    mutating func append(_ bytes: some Collection<UInt8>) -> Bool {
         for byte in bytes {
             if escaped { escaped = false; continue }
             if byte == UInt8(ascii: "\"") { quoted.toggle(); continue }
@@ -132,22 +132,28 @@ public enum Client {
             try child.send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"headroom","version":"1.3"}}}"#)
         }
         let end = ProcessInfo.processInfo.systemUptime + (query == .list ? 18 : 4)
+        return try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16_384) { bytes in
+            try receive(from: child, until: end, rpc: rpc, checkLogin: openCodex == nil && agent == .gemini, using: bytes)
+        }
+    }
+
+    private static func receive(from child: borrowing CLIProcess, until end: TimeInterval, rpc: Bool,
+                                checkLogin: Bool, using bytes: UnsafeMutableBufferPointer<UInt8>) throws -> Quota.Object {
         var buffer = Data()
         var frame = JSONFrame()
         var fds = [child.output, child.errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
-        var bytes = [UInt8](repeating: 0, count: 16384)
         while ProcessInfo.processInfo.systemUptime < end {
             guard poll(&fds, 2, 300) > 0 else { continue }
             for i in [1, 0] where fds[i].revents != 0 {
-                let size = Darwin.read(fds[i].fd, &bytes, bytes.count)
+                let size = Darwin.read(fds[i].fd, bytes.baseAddress, bytes.count)
                 if size < 0 && errno == EINTR { continue }
                 if size <= 0 {
                     fds[i].fd = -1
                     if i == 0 { throw QueryError.unavailable }
                     continue
                 }
-                let chunk = bytes.prefix(size)
-                if openCodex == nil && agent == .gemini {
+                let chunk = UnsafeBufferPointer(start: bytes.baseAddress, count: size)
+                if checkLogin {
                     let s = String(decoding: chunk, as: UTF8.self).lowercased()
                     if ["authentication required", "accounts.google.com", "not logged in", "authentication failed"].contains(where: s.contains) {
                         throw QueryError.login
@@ -156,7 +162,7 @@ public enum Client {
                 guard i == 0 else { continue }
                 guard buffer.count + size < 2_000_000 else { throw QueryError.unavailable }
                 let added = buffer.endIndex
-                buffer.append(bytes, count: size)
+                buffer.append(chunk)
                 if !rpc {
                     guard frame.append(chunk) else { continue }
                     guard let json = try? JSONSerialization.jsonObject(with: buffer) else { throw QueryError.unavailable }
