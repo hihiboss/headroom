@@ -273,6 +273,16 @@ func resetCountdown() {
     check(remaining(0) == nil && remaining(-60) == nil)
     check(remaining(300, 0.1) == nil)
     check(Limit("주간", remaining: 0, reset: nil).waitTime(at: now) == nil)
+    func compact(_ label: String, _ seconds: TimeInterval) -> String? {
+        Limit(label, remaining: 40, reset: now.addingTimeInterval(seconds)).compactReset(at: now)
+    }
+    check(compact("5시간", 8_640) == "2h 24m" && compact("Gemini · 5시간", 18_000) == "5h 0m")
+    check(compact("5시간", 1) == "0h 1m" && compact("5시간", 3_599) == "1h 0m")
+    check(compact("주간", 327_000) == "3d 18h" && compact("Gemini · 주간", 604_800) == "7d 0h")
+    check(compact("주간", 18_000) == "0d 5h" && compact("주간", 1_500) == "0h 25m")
+    check(compact("일간", 18_000) == "5h 0m" && compact("지출 한도", 176_400) == "2d 1h")
+    check(compact("5시간", 0) == nil && compact("주간", -60) == nil)
+    check(Limit("5시간", remaining: 40, reset: nil).compactReset(at: now) == nil)
 }
 
 func integration() throws {

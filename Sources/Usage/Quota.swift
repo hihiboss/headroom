@@ -66,6 +66,16 @@ public struct Limit: Codable, Sendable, Equatable {
         return "\(minutes)분"
     }
 
+    public func compactReset(at now: Date) -> String? {
+        guard let reset, reset > now else { return nil }
+        let minutes = Int(ceil(reset.timeIntervalSince(now) / 60))
+        // In its final hour, a weekly limit would otherwise read "0d 0h".
+        if minutes >= (period == .week ? 60 : 1440) {
+            return "\(minutes / 1440)d \(minutes / 60 % 24)h"
+        }
+        return "\(minutes / 60)h \(minutes % 60)m"
+    }
+
     public enum DisplayMode: String, Sendable {
         case remaining, used
     }

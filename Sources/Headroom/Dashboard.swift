@@ -17,6 +17,7 @@ struct MenuValue: Equatable, Sendable {
     let weekly: Bool
     let countdown: Bool
     let text: String
+    let reset: String?
     let description: String
 
     init(_ agent: Agent, limit: Limit?, now: Date, mode: Limit.DisplayMode = .remaining, stale: Bool = false) {
@@ -25,8 +26,14 @@ struct MenuValue: Equatable, Sendable {
         let wait = limit?.waitTime(at: now)
         countdown = wait != nil
         text = (wait ?? limit?.display(mode) ?? "—") + (stale && limit != nil ? "*" : "")
+        // An exhausted limit already shows its reset time as the main text.
+        reset = countdown ? nil : limit?.compactReset(at: now)
         let suffix = countdown ? "후 초기화" : limit?.suffix(mode)
-        description = agent.rawValue + (weekly ? " 주간 " : " ") + text + (suffix.map { " " + $0 } ?? "")
+        var description = agent.rawValue + (weekly ? " 주간 " : " ") + text + (suffix.map { " " + $0 } ?? "")
+        if reset != nil, let date = limit?.reset {
+            description += " · " + Limit.timeUntil(date, from: now) + " 후 초기화"
+        }
+        self.description = description
     }
 }
 
