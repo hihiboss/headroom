@@ -101,7 +101,37 @@ precondition(MenuValue(.codex, limit: zero, now: date, mode: .used) == countdown
 let missing = MenuValue(.codex, limit: Limit("주간", remaining: 0, reset: nil), now: date)
 precondition(missing.weekly && !missing.countdown && missing.text == "0%")
 let live = CommandLine.arguments.contains("--live")
-if live {
+if !live {
+    let panel = Panel(model: model) {}
+    let accounts = panel.accountMenu(.codex, codex)
+    precondition(accounts.items.count == 4 && accounts.items[0].state == .on && accounts.items[1].isSeparatorItem)
+    accounts.performActionForItem(at: 2)
+    precondition(model.pinned[.codex] == codex[0].id)
+    let pinned = panel.accountMenu(.codex, codex)
+    precondition(pinned.items[0].state == .off && pinned.items[2].state == .on)
+    pinned.performActionForItem(at: 0)
+    precondition(model.pinned[.codex] == nil)
+
+    let session = panel.session
+    let placement = MenuPlacement(visible: NSRect(x: 0, y: 0, width: 1280, height: 720),
+                                  anchor: NSRect(x: 640, y: 720, width: 10, height: 24))
+    var changes = 0
+    let token = session.objectWillChange.sink { changes += 1 }
+    session.connect(model, at: placement)
+    session.expanded = true
+    let visible = changes
+    model.now = Date()
+    precondition(changes == visible + 1)
+    session.disconnect()
+    session.removeCards()
+    let hidden = changes
+    model.now = Date()
+    precondition(changes == hidden, "Closed menus must stop observing the dashboard")
+    precondition(!session.showsCards && session.placement == nil)
+    session.connect(model, at: placement)
+    precondition(session.showsCards && !session.expanded)
+    token.cancel()
+} else {
     model = Dashboard(start: false, defaults: testDefaults)
     model.refresh()
     let deadline = Date().addingTimeInterval(45)
@@ -237,13 +267,69 @@ if CommandLine.arguments.contains("--window-test") {
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         precondition(controller.isMenuVisible)
     }
+
+    if !live && CommandLine.arguments.contains("--menu-memory") {
+        // Only inspect this fixture process. Never collect allocation contents.
+        func observers() throws -> [String: Int] {
+            let tool = Process()
+            tool.executableURL = URL(fileURLWithPath: "/usr/bin/heap")
+            tool.arguments = ["-q", "-s", "--noContent", String(getpid())]
+            let pipe = Pipe()
+            tool.standardOutput = pipe
+            try tool.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            tool.waitUntilExit()
+            precondition(tool.terminationStatus == 0)
+            var counts = [String: Int]()
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                let columns = line.split(whereSeparator: \.isWhitespace)
+                guard columns.count >= 4, columns[3] == "NSKeyValueDependency" || columns[3] == "NSKeyValueDependencyContext",
+                      let count = Int(columns[0]) else { continue }
+                counts[String(columns[3]), default: 0] += count
+            }
+            precondition(counts.count == 2, "heap did not report the expected macOS observation classes")
+            return counts
+        }
+
+        func cycle(_ count: Int) throws -> [String: Int] {
+            for i in 1...count {
+                autoreleasepool {
+                    let refreshing = i.isMultiple(of: 2)
+                    model.setAccounts(refreshing ? codex : Array(codex.prefix(1)), for: .codex)
+                    if refreshing { model.loading = [.codex] }
+                    controller.toggleMenu(button)
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+                    precondition(controller.isMenuVisible)
+                    model.loading = []
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                    controller.closeMenu()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+                    precondition(!controller.isMenuVisible)
+                }
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            return try observers()
+        }
+
+        let before = try cycle(10)
+        let after = try cycle(50)
+        for (name, count) in before {
+            print("\(name) after 10 and 60 menu cycles: \(count) → \(after[name]!)")
+            precondition(after[name]! <= count, "\(name) grew after warm-up")
+        }
+    }
+
     var settingsTimes: [Double] = []
+    weak var menuView: NSView?
     func exerciseSettings() -> (NSWindow, NSWindow) {
-        let hosts = NSHashTable<AnyObject>.weakObjects()
         let popup = autoreleasepool { () -> NSWindow in
             reopen()
             guard let popup = app.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }) else { fatalError("Missing menu") }
-            hosts.add(popup.contentView!)
+            if let menuView {
+                precondition(popup.contentView === menuView, "Reuse the menu host")
+            } else {
+                menuView = popup.contentView
+            }
             precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
             let start = ProcessInfo.processInfo.systemUptime
             clickMenu()
@@ -257,7 +343,7 @@ if CommandLine.arguments.contains("--window-test") {
         }
         autoreleasepool { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
         precondition(!controller.isMenuVisible, "Clicking Settings should dismiss the menu")
-        precondition(hosts.allObjects.isEmpty, "The hidden menu must release its hosting view")
+        precondition(menuView != nil && popup.contentView == nil, "Detach the menu host after closing")
         let settings = app.windows.filter { $0.title == "Headroom 설정" }
         precondition(settings.count == 1 && settings[0].isVisible)
         let window = settings[0]
@@ -281,9 +367,9 @@ if CommandLine.arguments.contains("--window-test") {
     controller.toggleMenu(button)
     controller.closeMenu()
     controller.toggleMenu(button)
-    let reopened = ObjectIdentifier(popup.contentView!)
+    precondition(popup.contentView === menuView)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-    precondition(controller.isMenuVisible && ObjectIdentifier(popup.contentView!) == reopened)
+    precondition(controller.isMenuVisible && popup.contentView === menuView)
     clickMenu(close: true)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(!controller.isMenuVisible, "Dismiss button")
@@ -331,6 +417,20 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
         controller.closeMenu()
 
+        // Move the anchor and change the model while the same menu host is detached.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        let screen = host.screen!.visibleFrame
+        host.setFrameOrigin(NSPoint(x: screen.midX, y: screen.minY + 320))
+        for agent in Agent.allCases { model.setVisible(false, for: agent) }
+        reopen()
+        let anchor = host.convertToScreen(button.convert(button.bounds, to: nil))
+        let placement = MenuPlacement(visible: screen, anchor: anchor)
+        precondition(popup.frame.height == folded.height && popup.contentView === menuView)
+        for agent in Agent.allCases { model.setVisible(true, for: agent) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        precondition(popup.frame == placement.frame(for: NSSize(width: 374, height: 720)))
+        controller.closeMenu()
+
         func controls<T: NSControl>(_ type: T.Type, in view: NSView) -> [T] {
             view.subviews.flatMap { child in
                 if let control = child as? T { return [control] }
@@ -374,11 +474,14 @@ if CommandLine.arguments.contains("--window-test") {
         autoreleasepool {
             let temporary = Dashboard(start: false, defaults: testDefaults)
             released = temporary
+            let transient = MenuController(model: temporary)
+            transient.toggleMenu(button)
+            transient.closeMenu()
             SettingsWindow.show(temporary)
             app.windows.first { $0.title == "Headroom 설정" && $0.isVisible }!.close()
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        precondition(released == nil, "Cached settings must not retain the dashboard")
+        precondition(released == nil, "Cached windows must not retain the dashboard")
     }
     for screen in [NSRect(x: -1280, y: 100, width: 1280, height: 496),
                    NSRect(x: 1900, y: -800, width: 1920, height: 960)] {
@@ -391,5 +494,5 @@ if CommandLine.arguments.contains("--window-test") {
     }
     print("Close button, Escape, Command-W, toggle and display bounds passed")
     host.close()
-    print("10 Settings clicks, menu host releases, settings reuse and observation lifecycle passed")
+    print("10 Settings clicks, menu host reuse, settings reuse and observation lifecycle passed")
 }

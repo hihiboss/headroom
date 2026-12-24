@@ -61,6 +61,10 @@ preview: icons
 	swiftc -swift-version 6 -F ".build/debug" -framework Sparkle -Xlinker -rpath -Xlinker "@executable_path/debug" -Xlinker -rpath -Xlinker "@executable_path/../Frameworks" -I ".build/debug/Modules" ".build/debug/Usage.build/"*.swift.o $(UI_SOURCES) "Tests/Preview/main.swift" -o ".build/preview"
 	".build/preview"
 
+.PHONY: test-menu-memory
+test-menu-memory: preview
+	".build/preview" --window-test --menu-memory
+
 .PHONY: test-updates test-release
 test-updates: preview
 	/bin/bash "Tests/Preview/Updates.sh"

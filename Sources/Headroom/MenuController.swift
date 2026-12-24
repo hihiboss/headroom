@@ -26,10 +26,17 @@ private final class MenuHost<Content: View>: NSHostingView<Content> {
 
 private final class MenuWindow: NSPanel {
     override var canBecomeKey: Bool { true }
+    let session = MenuSession()
     private var outsideClick: Any?
     private var localClick: Any?
 
-    func present() {
+    func present(_ view: NSView, at placement: MenuPlacement) {
+        // A fast reopen can precede the previous orderOut completion.
+        if contentView === view { contentView = nil }
+        let size = view.intrinsicContentSize
+        contentView = view
+        setFrame(placement.frame(for: size), display: true)
+
         // Non-activating panels can appear without ever becoming key.
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
@@ -50,12 +57,16 @@ private final class MenuWindow: NSPanel {
         if let localClick { NSEvent.removeMonitor(localClick) }
         outsideClick = nil
         localClick = nil
+        session.disconnect()
         // Keep the SwiftUI teardown off the path that presents the settings window.
         NSAnimationContext.runAnimationGroup { _ in
             super.orderOut(sender)
         } completionHandler: { [weak self] in
             DispatchQueue.main.async { [weak self] in
-                guard let self, !isVisible else { return }
+                guard let self, !isVisible, let view = contentView else { return }
+                // Flush card removal while the host is still attached to the panel.
+                session.removeCards()
+                view.layoutSubtreeIfNeeded()
                 contentView = nil
             }
         }
@@ -92,6 +103,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
         return menu
     }()
+    // Recreating hosting views leaves behind AppKit KVO dependencies.
+    private lazy var menuView = makeMenuView()
     private var item: NSStatusItem?
     private var subscription: AnyCancellable?
     private var iconUpdatePending = false
@@ -139,8 +152,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
         model.update(menuOpened: true)
         let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
         let placement = MenuPlacement(visible: screen.visibleFrame, anchor: anchor)
+        menu.session.connect(model, at: placement)
+        menu.present(menuView, at: placement)
+    }
+
+    private func makeMenuView() -> NSView {
         let window = menu
-        let content = Panel(model: model, maxHeight: placement.maximumHeight, dismiss: { [weak self] in
+        let content = Panel(model: model, session: window.session, dismiss: { [weak self] in
             self?.closeMenu()
         }, openSettings: { [weak self] in
             self?.openSettings()
@@ -148,16 +166,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
         .fixedSize()
         .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak window] size in
-            guard let window, size.width > 0, size.height > 0 else { return }
+            guard let window, let placement = window.session.placement, size.width > 0, size.height > 0 else { return }
             let frame = placement.frame(for: size)
             if window.frame != frame { window.setFrame(frame, display: true) }
         }
         let view = MenuHost(rootView: content)
-        let size = view.fittingSize
-        view.sizingOptions = []
-        window.contentView = view
-        window.setFrame(placement.frame(for: size), display: true)
-        window.present()
+        view.sizingOptions = [.intrinsicContentSize]
+        return view
     }
 
     func closeMenu() {

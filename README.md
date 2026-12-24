@@ -54,6 +54,7 @@ open "dist/Headroom.app"
 
 - `make test`로 임시 계정과 CLI를 사용한 테스트를 실행합니다.
 - `make test-memory`는 임시 계정과 CLI로 메뉴 막대를 100회 새로고침해 예열합니다. 이후 864회 연속 새로고침 전후에 앱의 힙과 물리 메모리 사용량, 열린 파일 디스크립터 수를 비교합니다. 864회는 5분 주기로 3일간 조회하는 횟수입니다. 조회 사이의 대기 시간은 생략합니다.
+- `make test-menu-memory`는 예시 계정으로 메뉴를 60회 열고 닫습니다. macOS의 `heap` 도구로 메뉴를 10회와 60회 닫은 뒤의 `NSKeyValueDependency`와 `NSKeyValueDependencyContext` 수를 비교합니다. 두 종류 중 하나라도 늘면 검사가 실패합니다.
 - `make test-updates`로 예시 화면과 업데이트 설정을 검증합니다. 디버그 빌드에서 설정 버튼을 10회 클릭하고 첫 회를 제외한 9회의 중앙값을 출력합니다. 클릭 직전부터 앱이 창 그리기 명령을 제출할 때까지 측정합니다.
 - `make test-release`로 임시 키를 사용해 연속 두 버전의 서명과 검증을 테스트합니다.
 - [보안 검사와 제보](SECURITY.md) · [서명 및 배포](docs/distribution.md)
