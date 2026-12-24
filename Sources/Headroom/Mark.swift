@@ -62,15 +62,18 @@ enum Mark {
             return gauge
         }
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let resetFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium)
         let entries = values.map { value in
             let icons = [value.weekly ? "calendar" : nil, value.countdown ? "clock.arrow.circlepath" : nil].compactMap { $0 }
-            let width = ceil((value.text as NSString).size(withAttributes: [.font: font]).width)
-            return (value.agent, icons, value.text as NSString, width)
+            let reset = value.reset as NSString?
+            let width = ceil(max((value.text as NSString).size(withAttributes: [.font: font]).width,
+                                 reset?.size(withAttributes: [.font: resetFont]).width ?? 0))
+            return (value.agent, icons, value.text as NSString, width, reset)
         }
         let width = entries.reduce(CGFloat.zero) { $0 + $1.3 + 29 + CGFloat($1.1.count * 16) } - 8
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
-            for (agent, icons, value, textWidth) in entries {
+            for (agent, icons, value, textWidth, reset) in entries {
                 agent.drawStatusGlyph(at: x)
                 for name in icons {
                     let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
@@ -80,7 +83,14 @@ enum Mark {
                     x += 16
                 }
                 let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-                value.draw(at: NSPoint(x: x + 21, y: (20 - value.size(withAttributes: attrs).height) / 2), withAttributes: attrs)
+                if let reset {
+                    // Position both lines by baseline so they fit the 20-point menu bar image.
+                    value.draw(at: NSPoint(x: x + 21, y: 10 + font.descender), withAttributes: attrs)
+                    reset.draw(at: NSPoint(x: x + 21, y: 2 + resetFont.descender),
+                               withAttributes: [.font: resetFont, .foregroundColor: NSColor.black])
+                } else {
+                    value.draw(at: NSPoint(x: x + 21, y: (20 - value.size(withAttributes: attrs).height) / 2), withAttributes: attrs)
+                }
                 x += 29 + textWidth
             }
             return true
