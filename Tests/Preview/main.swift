@@ -79,6 +79,7 @@ model.setAccounts(Quota.accounts(Data(#"""
 {"accounts":[{"id":"d","provider":"google-antigravity","type":"oauth","active":true,"quota":{"customWindows":[{"label":"Gem","percent":8,"resetAt":\#(reset+5100)},{"label":"Gem (Weekly)","percent":33,"resetAt":\#(reset+270000)}]}}]}
 """#.utf8), agent: .gemini), for: .gemini)
 precondition(model.menuValues.map { $0.text } == ["78%", "9%", "92%"])
+precondition(model.menuValues.allSatisfy { $0.reset?.hasSuffix("m") == true && $0.description.hasSuffix("후 초기화") })
 precondition(model.displayMode == .remaining)
 precondition(Mark.status([]).isTemplate && !Mark.menu.isTemplate)
 let status = Mark.status(model.menuValues)
@@ -97,9 +98,11 @@ for agent in Agent.allCases {
 let zero = Limit("주간", remaining: 0, reset: date.addingTimeInterval(3600))
 let countdown = MenuValue(.codex, limit: zero, now: date)
 precondition(countdown.weekly && countdown.countdown && countdown.text == "1시간")
+precondition(countdown.reset == nil && countdown.description == "Codex 주간 1시간 후 초기화")
 precondition(MenuValue(.codex, limit: zero, now: date, mode: .used) == countdown)
 let missing = MenuValue(.codex, limit: Limit("주간", remaining: 0, reset: nil), now: date)
 precondition(missing.weekly && !missing.countdown && missing.text == "0%")
+precondition(missing.reset == nil)
 let live = CommandLine.arguments.contains("--live")
 if live {
     model = Dashboard(start: false, defaults: testDefaults)
@@ -176,6 +179,7 @@ if !live {
                                       Limit("주간", remaining: 54, reset: date.addingTimeInterval(90900))], date: date)
     let values = model.menuValues
     precondition(values[0].weekly && !values[0].countdown && values[0].text == "95%")
+    precondition(values[0].reset == "2d 17h" && values[1].reset == nil)
     precondition(values[1].countdown && values[1].text == "1시간 10분")
     try capture(VStack(spacing: 0) {
         Image(nsImage: Mark.status(values)).frame(maxWidth: .infinity, alignment: .trailing)
