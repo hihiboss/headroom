@@ -22,7 +22,7 @@ extension Agent {
 final class MenuSession: ObservableObject {
     private var subscription: AnyCancellable?
     private(set) var placement: MenuPlacement?
-    @Published private(set) var showsCards = true
+    @Published private(set) var showsContent = true
     @Published var expanded = false
 
     func connect(_ model: Dashboard, at placement: MenuPlacement) {
@@ -30,16 +30,20 @@ final class MenuSession: ObservableObject {
         subscription = model.objectWillChange.merge(with: Updates.shared.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }
         if expanded { expanded = false }
-        showsCards = true
+        // A quick reopen must also pick up changes made while disconnected.
+        showsContent = true
     }
 
-    func disconnect() {
+    func disconnect(updateView: Bool = true) {
+        guard placement != nil else { return }
+        // Stop the indicator and reset the scroll area without rebuilding the cards.
+        if updateView { objectWillChange.send() }
         placement = nil
         subscription = nil
     }
 
-    func removeCards() {
-        showsCards = false
+    func unloadContent() {
+        showsContent = false
     }
 }
 
@@ -112,6 +116,8 @@ private struct RefreshIndicator: NSViewRepresentable {
     }
 }
 
+// Keep the native refresh and settings buttons and scroll view mounted. Recreating
+// them on each open leaves AppKit observers behind.
 struct Panel: View {
     let model: Dashboard
     private let updates = Updates.shared
@@ -124,16 +130,18 @@ struct Panel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HeadroomIcon(size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Headroom").font(.system(size: 19, weight: .bold, design: .rounded))
-                    Text("Know how much AI you have left.").font(.system(size: 11)).foregroundStyle(.secondary)
+                if session.showsContent {
+                    HeadroomIcon(size: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Headroom").font(.system(size: 19, weight: .bold, design: .rounded))
+                        Text("Know how much AI you have left.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button { model.refresh() } label: {
                     ZStack {
                         Image(systemName: "arrow.clockwise").opacity(model.loading.isEmpty ? 1 : 0)
-                        RefreshIndicator(busy: session.showsCards && !model.loading.isEmpty)
+                        RefreshIndicator(busy: session.placement != nil && !model.loading.isEmpty)
                             .frame(width: 16, height: 16)
                     }.frame(width: 26, height: 26)
                 }
@@ -148,7 +156,7 @@ struct Panel: View {
             }
             .padding(.horizontal, 17).padding(.vertical, 14)
             .fixedSize(horizontal: false, vertical: true)
-            ScrollView { if session.showsCards { cards } }
+            ScrollView { if session.showsContent { cards } }
                 .scrollBounceBehavior(.basedOnSize)
             HStack(spacing: 8) {
                 Button { openSettings() } label: {
@@ -157,22 +165,24 @@ struct Panel: View {
                 .buttonStyle(.borderless).foregroundStyle(.primary)
                 .keyboardShortcut(",").help("설정 (⌘,)")
                 Spacer()
-                if let version = updates.availableVersion {
-                    Button {
-                        dismiss()
-                        updates.check()
-                    } label: {
-                        Label("v\(version) 업데이트", systemImage: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor).lineLimit(1)
+                if session.showsContent {
+                    if let version = updates.availableVersion {
+                        Button {
+                            dismiss()
+                            updates.check()
+                        } label: {
+                            Label("v\(version) 업데이트", systemImage: "arrow.down.circle.fill")
+                                .foregroundStyle(Color.accentColor).lineLimit(1)
+                        }
+                    } else if !model.visibleAgents.isEmpty {
+                        Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                } else if !model.visibleAgents.isEmpty {
-                    Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Divider().frame(height: 12)
+                    Button { NSApp.terminate(nil) } label: {
+                        Image(systemName: "power").frame(width: 18, height: 18)
+                    }
+                    .keyboardShortcut("q").help("Headroom 종료 (⌘Q)").accessibilityLabel("Headroom 종료")
                 }
-                Divider().frame(height: 12)
-                Button { NSApp.terminate(nil) } label: {
-                    Image(systemName: "power").frame(width: 18, height: 18)
-                }
-                .keyboardShortcut("q").help("Headroom 종료 (⌘Q)").accessibilityLabel("Headroom 종료")
             }
             .font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
             .padding(.horizontal, 20).padding(.vertical, 14)

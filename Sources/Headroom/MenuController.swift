@@ -30,13 +30,34 @@ private final class MenuWindow: NSPanel {
     let session = MenuSession()
     private(set) var openedAt: TimeInterval?
     private var localClick: Any?
+    private var resetOnReopen = false
+
+    private func cancelUnload() {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(unloadMenu), object: nil)
+    }
+
+    func prepareForSettings() {
+        guard openedAt != nil else { return }
+        // Avoid laying out the hidden menu in the settings window's first frame.
+        resetOnReopen = true
+        session.disconnect(updateView: false)
+    }
+
+    func connect(_ model: Dashboard, at placement: MenuPlacement) {
+        cancelUnload()
+        // Finish the scroll reset deferred by prepareForSettings before reconnecting.
+        if resetOnReopen {
+            resetOnReopen = false
+            session.objectWillChange.send()
+        }
+        contentView?.layoutSubtreeIfNeeded()
+        session.connect(model, at: placement)
+    }
 
     func present(_ view: NSView, at placement: MenuPlacement) {
-        // A fast reopen can precede the previous orderOut completion.
-        if contentView === view { contentView = nil }
-        let size = view.intrinsicContentSize
-        contentView = view
-        setFrame(placement.frame(for: size), display: true)
+        if contentView !== view { contentView = view }
+        let target = placement.frame(for: view.intrinsicContentSize)
+        if frame != target { setFrame(target, display: true) }
 
         openedAt = ProcessInfo.processInfo.systemUptime
         // Global monitors don't see clicks in Headroom's own settings window.
@@ -50,22 +71,32 @@ private final class MenuWindow: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        guard openedAt != nil else {
+            super.orderOut(sender)
+            return
+        }
         openedAt = nil
         if let localClick { NSEvent.removeMonitor(localClick) }
         localClick = nil
         session.disconnect()
-        // Keep the SwiftUI teardown off the path that presents the settings window.
-        NSAnimationContext.runAnimationGroup { _ in
-            super.orderOut(sender)
-        } completionHandler: { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !isVisible, let view = contentView else { return }
-                // Flush card removal while the host is still attached to the panel.
-                session.removeCards()
-                view.layoutSubtreeIfNeeded()
-                contentView = nil
-            }
-        }
+        super.orderOut(sender)
+        // Rapid toggles share the SwiftUI hierarchy. Only the final close tears it down.
+        perform(#selector(unloadMenu), with: nil, afterDelay: 0.25)
+    }
+
+    func invalidate() {
+        if openedAt != nil { orderOut(nil) }
+        cancelUnload()
+        contentView = nil
+    }
+
+    @objc private func unloadMenu() {
+        guard !isVisible, let view = contentView else { return }
+        resetOnReopen = false
+        // Flush the removal while the host is still attached to the window.
+        session.unloadContent()
+        view.layoutSubtreeIfNeeded()
+        contentView = nil
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
@@ -87,7 +118,10 @@ private final class MenuWindow: NSPanel {
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
     private let model: Dashboard
-    private lazy var menu: MenuWindow = {
+    private var loadedMenu: MenuWindow?
+
+    private var menu: MenuWindow {
+        if let loadedMenu { return loadedMenu }
         let menu = MenuWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: true)
         menu.isReleasedWhenClosed = false
@@ -97,8 +131,10 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.level = .popUpMenu
         menu.animationBehavior = .none
         menu.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        loadedMenu = menu
         return menu
-    }()
+    }
+
     // Recreating hosting views leaves behind AppKit KVO dependencies.
     private lazy var menuView = makeMenuView()
     private var item: NSStatusItem?
@@ -109,6 +145,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     init(model: Dashboard) {
         self.model = model
+    }
+
+    deinit {
+        // AppKit can retain a hidden panel after the controller is gone.
+        if let menu = loadedMenu {
+            DispatchQueue.main.async { menu.invalidate() }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -142,7 +185,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         item?.button?.toolTip = icon.accessibilityDescription
     }
 
-    var isMenuVisible: Bool { menu.isVisible }
+    var isMenuVisible: Bool { loadedMenu?.isVisible == true }
 
     @objc func toggleMenu(_ button: NSButton) {
         if isMenuVisible {
@@ -153,7 +196,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
         model.update(menuOpened: true)
         let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
         let placement = MenuPlacement(visible: screen.visibleFrame, anchor: anchor)
-        menu.session.connect(model, at: placement)
+        let menu = self.menu
+        menu.connect(model, at: placement)
         // A non-activating panel may never become key. Register once per controller:
         // rebuilding the global monitor on every open leaves CGSBacktrace records behind.
         if outsideClick == nil {
@@ -167,13 +211,14 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func handleOutsideClick(_ event: NSEvent) {
         // Ignore clicks while closed and events queued before this presentation.
-        guard let openedAt = menu.openedAt, event.timestamp >= openedAt else { return }
+        guard let openedAt = loadedMenu?.openedAt, event.timestamp >= openedAt else { return }
         closeMenu()
     }
 
     private func makeMenuView() -> NSView {
         let window = menu
-        let content = Panel(model: model, session: window.session, dismiss: { [weak self] in
+        // Placement constrains the visible menu. Let the hidden scroll area fit all cards.
+        let content = Panel(model: model, session: window.session, maxHeight: .infinity, dismiss: { [weak self] in
             self?.closeMenu()
         }, openSettings: { [weak self] in
             self?.openSettings()
@@ -191,7 +236,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func closeMenu() {
-        menu.orderOut(nil)
+        loadedMenu?.orderOut(nil)
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
@@ -199,6 +244,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func openSettings() {
+        loadedMenu?.prepareForSettings()
         SettingsWindow.show(model)
         if isMenuVisible { closeMenu() }
     }

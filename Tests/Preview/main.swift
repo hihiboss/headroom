@@ -126,13 +126,13 @@ if !live {
     model.now = Date()
     precondition(changes == visible + 1)
     session.disconnect()
-    session.removeCards()
+    session.unloadContent()
     let hidden = changes
     model.now = Date()
     precondition(changes == hidden, "Closed menus must stop observing the dashboard")
-    precondition(!session.showsCards && session.placement == nil)
+    precondition(!session.showsContent && session.placement == nil)
     session.connect(model, at: placement)
-    precondition(session.showsCards && !session.expanded)
+    precondition(session.showsContent && !session.expanded)
     token.cancel()
 } else {
     model = Dashboard(start: false, defaults: testDefaults)
@@ -299,7 +299,13 @@ if CommandLine.arguments.contains("--window-test") {
             return counts
         }
 
-        func cycle(_ count: Int) throws -> [String: Int] {
+        func heapBytes() -> Int {
+            var stats = malloc_statistics_t()
+            malloc_zone_statistics(nil, &stats)
+            return stats.size_in_use
+        }
+
+        func cycle(_ count: Int) throws -> (pending: Int, heap: Int, objects: [String: Int]) {
             for i in 1...count {
                 autoreleasepool {
                     let refreshing = i.isMultiple(of: 2)
@@ -315,15 +321,24 @@ if CommandLine.arguments.contains("--window-test") {
                     precondition(!controller.isMenuVisible)
                 }
             }
+            let pending = heapBytes()
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-            return try menuAllocations()
+            // Sample before launching heap and drain its output before the next run.
+            let settled = heapBytes()
+            let objects = try autoreleasepool { try menuAllocations() }
+            return (pending, settled, objects)
         }
 
         let before = try cycle(10)
         let after = try cycle(50)
-        for (name, count) in before {
-            print("\(name) after 10 and 60 menu cycles: \(count) → \(after[name]!)")
-            precondition(after[name]! <= count, "\(name) grew after warm-up")
+        let growth = after.heap - before.heap
+        print("Heap after 10 and 60 menu cycles: \(before.heap) → \(after.heap) B (\(growth) B)")
+        print("Heap released after last close: \(after.pending - after.heap) B")
+        precondition(growth <= 256 * 1024, "Closed-menu heap grew by more than 256 KiB over 50 reopens")
+        precondition(after.heap < min(before.pending, after.pending), "Release the temporary menu content after a burst")
+        for (name, count) in before.objects {
+            print("\(name) after 10 and 60 menu cycles: \(count) → \(after.objects[name]!)")
+            precondition(after.objects[name]! <= count, "\(name) grew after warm-up")
         }
     }
 
@@ -371,13 +386,23 @@ if CommandLine.arguments.contains("--window-test") {
     let reopens = settingsTimes.dropFirst().sorted()
     precondition(reopens.count == 9, "Each Settings click must present a visible window")
     print(String(format: "Settings click to display, median of 9 reopens: %.2f ms", reopens[reopens.count / 2]))
-    // Reopen before the previous dismissal's completion handler runs.
+    // Rapid toggles can span multiple run loop turns, or happen in the same turn.
+    controller.toggleMenu(button)
+    controller.closeMenu()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+    precondition(!controller.isMenuVisible && popup.contentView === menuView, "Keep the host for a quick reopen")
+    if !live { for agent in Agent.allCases { model.setVisible(false, for: agent) } }
     controller.toggleMenu(button)
     controller.closeMenu()
     controller.toggleMenu(button)
     precondition(popup.contentView === menuView)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     precondition(controller.isMenuVisible && popup.contentView === menuView)
+    if !live {
+        precondition(popup.frame.height < 300, "Refresh content changed during a quick close")
+        for agent in Agent.allCases { model.setVisible(true, for: agent) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    }
     clickMenu(close: true)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(!controller.isMenuVisible, "Dismiss button")
@@ -442,7 +467,8 @@ if CommandLine.arguments.contains("--window-test") {
         controller.closeMenu()
 
         // Move the anchor and change the model while the same menu host is detached.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        precondition(popup.contentView == nil)
         let screen = host.screen!.visibleFrame
         host.setFrameOrigin(NSPoint(x: screen.midX, y: screen.minY + 320))
         for agent in Agent.allCases { model.setVisible(false, for: agent) }
@@ -453,9 +479,33 @@ if CommandLine.arguments.contains("--window-test") {
         for agent in Agent.allCases { model.setVisible(true, for: agent) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         precondition(popup.frame == placement.frame(for: NSSize(width: 374, height: 720)))
-        controller.closeMenu()
 
-        func controls<T: NSControl>(_ type: T.Type, in view: NSView) -> [T] {
+        // Keep more content than fits even at the normal maximum menu height.
+        let readings = model.readings
+        let limits = (1...6).map { Limit("한도 \($0)", remaining: 62, reset: nil) }
+        for agent in Agent.allCases { model.readings[agent] = Reading(limits) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        for viaSettings in [false, true] {
+            let scroll = controls(NSScrollView.self, in: menuView!).first!
+            precondition(scroll.documentView!.frame.height > 720)
+            scroll.documentView!.scroll(NSPoint(x: 0, y: 94))
+            precondition(scroll.contentView.bounds.minY > 0)
+            if viaSettings {
+                clickMenu()
+                precondition(window.isVisible && !controller.isMenuVisible)
+                window.close()
+            } else {
+                controller.closeMenu()
+            }
+            controller.toggleMenu(button)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            precondition(controller.isMenuVisible && popup.contentView === menuView)
+            precondition(scroll.contentView.bounds.minY == 0, "Show the first card on a quick reopen")
+        }
+        controller.closeMenu()
+        model.readings = readings
+
+        func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
             view.subviews.flatMap { child in
                 if let control = child as? T { return [control] }
                 return controls(type, in: child)
