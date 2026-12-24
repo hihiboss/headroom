@@ -274,7 +274,7 @@ if CommandLine.arguments.contains("--window-test") {
 
     if !live && CommandLine.arguments.contains("--menu-memory") {
         // Only inspect this fixture process. Never collect allocation contents.
-        func observers() throws -> [String: Int] {
+        func menuAllocations() throws -> [String: Int] {
             let tool = Process()
             tool.executableURL = URL(fileURLWithPath: "/usr/bin/heap")
             tool.arguments = ["-q", "-s", "--noContent", String(getpid())]
@@ -284,14 +284,18 @@ if CommandLine.arguments.contains("--window-test") {
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             tool.waitUntilExit()
             precondition(tool.terminationStatus == 0)
-            var counts = [String: Int]()
+            // heap includes CGSBacktrace in the name of a C++ shared pointer.
+            var counts = ["CGSBacktrace": 0]
             for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
                 let columns = line.split(whereSeparator: \.isWhitespace)
-                guard columns.count >= 4, columns[3] == "NSKeyValueDependency" || columns[3] == "NSKeyValueDependencyContext",
-                      let count = Int(columns[0]) else { continue }
-                counts[String(columns[3]), default: 0] += count
+                guard columns.count >= 4, let count = Int(columns[0]) else { continue }
+                if columns[3] == "NSKeyValueDependency" || columns[3] == "NSKeyValueDependencyContext" {
+                    counts[String(columns[3]), default: 0] += count
+                } else if line.contains("CGSBacktrace") {
+                    counts["CGSBacktrace", default: 0] += count
+                }
             }
-            precondition(counts.count == 2, "heap did not report the expected macOS observation classes")
+            precondition(counts.count == 3, "heap did not report the expected macOS observation classes")
             return counts
         }
 
@@ -312,7 +316,7 @@ if CommandLine.arguments.contains("--window-test") {
                 }
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-            return try observers()
+            return try menuAllocations()
         }
 
         let before = try cycle(10)
@@ -390,6 +394,22 @@ if CommandLine.arguments.contains("--window-test") {
     button.performClick(nil)
     precondition(!controller.isMenuVisible, "Second status click")
     if !live {
+        // Call the same handler as AppKit without sending clicks to another app.
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            func outsideClick() -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [],
+                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            let queued = outsideClick()
+            controller.handleOutsideClick(queued)
+            reopen()
+            controller.handleOutsideClick(queued)
+            precondition(controller.isMenuVisible, "A queued click must not dismiss a reopened menu")
+            controller.handleOutsideClick(outsideClick())
+            precondition(!controller.isMenuVisible, "A new outside click must dismiss the menu")
+        }
+
         reopen()
         let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.windowNumber,
@@ -475,16 +495,19 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(mode.selectedSegment == 0, "Closing must also stop queued updates")
 
         weak var released: Dashboard?
+        weak var releasedController: MenuController?
         autoreleasepool {
             let temporary = Dashboard(start: false, defaults: testDefaults)
             released = temporary
             let transient = MenuController(model: temporary)
+            releasedController = transient
             transient.toggleMenu(button)
             transient.closeMenu()
             SettingsWindow.show(temporary)
             app.windows.first { $0.title == "Headroom 설정" && $0.isVisible }!.close()
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(releasedController == nil, "The global click monitor must not retain the menu controller")
         precondition(released == nil, "Cached windows must not retain the dashboard")
     }
     for screen in [NSRect(x: -1280, y: 100, width: 1280, height: 496),

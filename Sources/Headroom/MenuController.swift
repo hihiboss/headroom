@@ -25,9 +25,10 @@ private final class MenuHost<Content: View>: NSHostingView<Content> {
 }
 
 private final class MenuWindow: NSPanel {
+    static let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
     override var canBecomeKey: Bool { true }
     let session = MenuSession()
-    private var outsideClick: Any?
+    private(set) var openedAt: TimeInterval?
     private var localClick: Any?
 
     func present(_ view: NSView, at placement: MenuPlacement) {
@@ -37,13 +38,9 @@ private final class MenuWindow: NSPanel {
         contentView = view
         setFrame(placement.frame(for: size), display: true)
 
-        // Non-activating panels can appear without ever becoming key.
-        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
-            self?.orderOut(nil)
-        }
+        openedAt = ProcessInfo.processInfo.systemUptime
         // Global monitors don't see clicks in Headroom's own settings window.
-        localClick = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+        localClick = NSEvent.addLocalMonitorForEvents(matching: Self.clicks) { [weak self] event in
             if let target = event.window, target !== self, target.canBecomeMain {
                 self?.orderOut(nil)
             }
@@ -53,9 +50,8 @@ private final class MenuWindow: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
-        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        openedAt = nil
         if let localClick { NSEvent.removeMonitor(localClick) }
-        outsideClick = nil
         localClick = nil
         session.disconnect()
         // Keep the SwiftUI teardown off the path that presents the settings window.
@@ -84,7 +80,7 @@ private final class MenuWindow: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        if isVisible && outsideClick != nil { orderOut(nil) }
+        if isVisible && openedAt != nil { orderOut(nil) }
     }
 }
 
@@ -106,6 +102,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
     // Recreating hosting views leaves behind AppKit KVO dependencies.
     private lazy var menuView = makeMenuView()
     private var item: NSStatusItem?
+    private var outsideClick: AnyCancellable?
     private var subscription: AnyCancellable?
     private var iconUpdatePending = false
     private var displayedValues: [MenuValue]?
@@ -131,6 +128,10 @@ final class MenuController: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        outsideClick = nil
+    }
+
     private func refreshIcon() {
         iconUpdatePending = false
         let values = model.menuValues
@@ -153,7 +154,21 @@ final class MenuController: NSObject, NSApplicationDelegate {
         let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
         let placement = MenuPlacement(visible: screen.visibleFrame, anchor: anchor)
         menu.session.connect(model, at: placement)
+        // A non-activating panel may never become key. Register once per controller:
+        // rebuilding the global monitor on every open leaves CGSBacktrace records behind.
+        if outsideClick == nil {
+            let monitor = NSEvent.addGlobalMonitorForEvents(matching: MenuWindow.clicks) { [weak self] event in
+                self?.handleOutsideClick(event)
+            }
+            if let monitor { outsideClick = AnyCancellable { NSEvent.removeMonitor(monitor) } }
+        }
         menu.present(menuView, at: placement)
+    }
+
+    func handleOutsideClick(_ event: NSEvent) {
+        // Ignore clicks while closed and events queued before this presentation.
+        guard let openedAt = menu.openedAt, event.timestamp >= openedAt else { return }
+        closeMenu()
     }
 
     private func makeMenuView() -> NSView {
