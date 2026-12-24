@@ -50,9 +50,15 @@ private final class MenuWindow: NSPanel {
         if let localClick { NSEvent.removeMonitor(localClick) }
         outsideClick = nil
         localClick = nil
-        super.orderOut(sender)
-        // The next presentation builds a new host. Stop observing the dashboard while hidden.
-        contentView = nil
+        // Keep the SwiftUI teardown off the path that presents the settings window.
+        NSAnimationContext.runAnimationGroup { _ in
+            super.orderOut(sender)
+        } completionHandler: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !isVisible else { return }
+                contentView = nil
+            }
+        }
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
@@ -163,11 +169,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func openSettings() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.closeMenu()
-            SettingsWindow.show(self.model)
-        }
+        SettingsWindow.show(model)
+        if isMenuVisible { closeMenu() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

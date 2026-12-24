@@ -55,6 +55,7 @@ struct Panel: View {
                 Button { openSettings() } label: {
                     Label("설정", systemImage: "gearshape")
                 }
+                .buttonStyle(.borderless).foregroundStyle(.primary)
                 .keyboardShortcut(",").help("설정 (⌘,)")
                 Spacer()
                 if let version = updates.availableVersion {

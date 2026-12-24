@@ -114,6 +114,10 @@ if live {
 @MainActor func capture<V: View>(_ content: V, file: String) throws {
     let view = NSHostingView(rootView: content)
     view.frame.size = view.fittingSize
+    try capture(view, file: file)
+}
+
+@MainActor func capture(_ view: NSView, file: String) throws {
     view.layoutSubtreeIfNeeded()
     let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
     view.cacheDisplay(in: view.bounds, to: rep)
@@ -131,7 +135,7 @@ for scheme in [ColorScheme.light, .dark] {
     }.frame(width: 374).environment(\.colorScheme, scheme)
     let name = (live ? "live-" : "") + "\(scheme)"
     try capture(panel, file: name)
-    try capture(SettingsPanel(model: model).environment(\.colorScheme, scheme), file: "settings-" + name)
+    try capture(SettingsPanel(model: model, maxHeight: 720), file: "settings-" + name)
 }
 
 if !live {
@@ -141,10 +145,14 @@ if !live {
     let limited = Panel(model: model, maxHeight: 360) {}
     let shortView = NSHostingView(rootView: limited.fixedSize())
     precondition(shortView.fittingSize.height <= 360 && shortView.fittingSize.height > 300)
-    let shortSettings = NSHostingView(rootView: SettingsPanel(model: model, maxHeight: 360))
-    precondition(shortSettings.fittingSize.height <= 360 && shortSettings.fittingSize.height > 300)
-    let tallSettings = NSHostingView(rootView: SettingsPanel(model: model, maxHeight: 1200))
-    precondition(tallSettings.fittingSize.height > 450 && tallSettings.fittingSize.height < 1200)
+    let shortSettings = SettingsPanel(model: model, maxHeight: 360)
+    precondition(shortSettings.frame.height == 360 && shortSettings.hasVerticalScroller)
+    let form = shortSettings.documentView!
+    form.scroll(NSPoint(x: 0, y: form.frame.height - 360))
+    precondition(shortSettings.documentVisibleRect.maxY == form.frame.height)
+    let tallSettings = SettingsPanel(model: model, maxHeight: 1200)
+    precondition(!tallSettings.hasVerticalScroller && tallSettings.frame.height == form.frame.height)
+    precondition(tallSettings.frame.height > 450 && tallSettings.frame.height < 1200)
     try capture(limited.environment(\.colorScheme, .dark), file: "compact")
     let suiteName = "headroom.preview." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -229,6 +237,7 @@ if CommandLine.arguments.contains("--window-test") {
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         precondition(controller.isMenuVisible)
     }
+    var settingsTimes: [Double] = []
     func exerciseSettings() -> (NSWindow, NSWindow) {
         let hosts = NSHashTable<AnyObject>.weakObjects()
         let popup = autoreleasepool { () -> NSWindow in
@@ -236,7 +245,14 @@ if CommandLine.arguments.contains("--window-test") {
             guard let popup = app.windows.first(where: { $0.isVisible && $0.contentView?.bounds.width == 374 }) else { fatalError("Missing menu") }
             hosts.add(popup.contentView!)
             precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
+            let start = ProcessInfo.processInfo.systemUptime
             clickMenu()
+            DispatchQueue.main.async {
+                guard let settings = app.windows.first(where: { $0.title == "Headroom 설정" && $0.isVisible }) else { return }
+                settings.displayIfNeeded()
+                CATransaction.flush()
+                settingsTimes.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            }
             return popup
         }
         autoreleasepool { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
@@ -246,21 +262,28 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(settings.count == 1 && settings[0].isVisible)
         let window = settings[0]
         precondition(window.contentLayoutRect.width >= 468 && window.contentLayoutRect.height >= 450)
-        autoreleasepool {
-            hosts.add(window.contentViewController!)
-            hosts.add(window.contentView!)
-            window.close()
-        }
+        precondition(window.contentView is SettingsPanel)
+        window.close()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        precondition(hosts.allObjects.isEmpty, "Closed settings must release the hosting controller and view")
+        precondition(!window.isVisible)
         return (popup, window)
     }
     let (popup, window) = exerciseSettings()
+    let settings = window.contentView!
     for _ in 1..<10 {
         let (nextPopup, nextWindow) = exerciseSettings()
-        precondition(nextPopup === popup && nextWindow === window)
+        precondition(nextPopup === popup && nextWindow === window && nextWindow.contentView === settings)
     }
-    reopen()
+    let reopens = settingsTimes.dropFirst().sorted()
+    precondition(reopens.count == 9, "Each Settings click must present a visible window")
+    print(String(format: "Settings click to display, median of 9 reopens: %.2f ms", reopens[reopens.count / 2]))
+    // Reopen before the previous dismissal's completion handler runs.
+    controller.toggleMenu(button)
+    controller.closeMenu()
+    controller.toggleMenu(button)
+    let reopened = ObjectIdentifier(popup.contentView!)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    precondition(controller.isMenuVisible && ObjectIdentifier(popup.contentView!) == reopened)
     clickMenu(close: true)
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(!controller.isMenuVisible, "Dismiss button")
@@ -278,7 +301,16 @@ if CommandLine.arguments.contains("--window-test") {
     precondition(!controller.isMenuVisible, "Second status click")
     if !live {
         reopen()
-        window.orderFrontRegardless()
+        let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.windowNumber,
+                                        context: nil, characters: ",", charactersIgnoringModifiers: ",",
+                                        isARepeat: false, keyCode: 43)!
+        precondition(popup.performKeyEquivalent(with: shortcut))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        precondition(!controller.isMenuVisible && window.isVisible && window.contentView === settings)
+        window.close()
+        reopen()
+        SettingsWindow.show(model)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: 10, y: 10), modifierFlags: [],
                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -298,6 +330,55 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(popup.frame.maxY == top && popup.frame.height > folded.height)
         precondition(popup.screen?.visibleFrame.contains(popup.frame) == true)
         controller.closeMenu()
+
+        func controls<T: NSControl>(_ type: T.Type, in view: NSView) -> [T] {
+            view.subviews.flatMap { child in
+                if let control = child as? T { return [control] }
+                return controls(type, in: child)
+            }
+        }
+        let mode = controls(NSSegmentedControl.self, in: settings).first!
+        let switches = controls(NSSwitch.self, in: settings)
+        let menus = controls(NSPopUpButton.self, in: settings)
+        let target = menus.first { $0.itemTitles.first == "전체" }!
+        let days = menus.first { $0.itemTitles == Dashboard.retentionOptions.map { "\($0)일" } }!
+        precondition(switches.count == Agent.allCases.count && mode.selectedSegment == 1)
+        model.displayMode = .used
+        model.setVisible(false, for: .gemini)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(mode.selectedSegment == 1, "Closed settings must stop observing the dashboard")
+        SettingsWindow.show(model)
+        precondition(window.contentView === settings && mode.selectedSegment == 0)
+        let toggle = switches.first { $0.tag == Agent.allCases.firstIndex(of: .gemini) }!
+        precondition(toggle.state == .off && !target.itemTitles.contains(Agent.gemini.rawValue))
+        target.selectItem(withTitle: Agent.claude.rawValue)
+        precondition(target.sendAction(target.action, to: target.target) && model.selected == .claude)
+        days.selectItem(withTitle: "7일")
+        precondition(days.sendAction(days.action, to: days.target) && model.backupDays == 7)
+        toggle.state = .on
+        precondition(toggle.sendAction(toggle.action, to: toggle.target))
+        precondition(!model.hidden.contains(.gemini))
+        model.displayMode = .remaining
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(mode.selectedSegment == 1, "Open settings must reflect dashboard changes")
+        precondition(target.itemTitles.contains(Agent.gemini.rawValue) && target.title == Agent.claude.rawValue)
+        mode.selectedSegment = 0
+        precondition(mode.sendAction(mode.action, to: mode.target))
+        precondition(model.displayMode == .used)
+        model.displayMode = .remaining
+        window.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(mode.selectedSegment == 0, "Closing must also stop queued updates")
+
+        weak var released: Dashboard?
+        autoreleasepool {
+            let temporary = Dashboard(start: false, defaults: testDefaults)
+            released = temporary
+            SettingsWindow.show(temporary)
+            app.windows.first { $0.title == "Headroom 설정" && $0.isVisible }!.close()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(released == nil, "Cached settings must not retain the dashboard")
     }
     for screen in [NSRect(x: -1280, y: 100, width: 1280, height: 496),
                    NSRect(x: 1900, y: -800, width: 1920, height: 960)] {
@@ -310,5 +391,5 @@ if CommandLine.arguments.contains("--window-test") {
     }
     print("Close button, Escape, Command-W, toggle and display bounds passed")
     host.close()
-    print("10 Settings button clicks, dismissals, host releases and window reuses passed")
+    print("10 Settings clicks, menu host releases, settings reuse and observation lifecycle passed")
 }
