@@ -27,7 +27,10 @@ public struct ClaudeLink: Sendable {
     }
 
     public func save(_ data: Data) throws {
-        let limits = Quota.claude(data)
+        try save(limits: Quota.claude(data))
+    }
+
+    public func save(limits: [Limit]) throws {
         guard !limits.isEmpty else { return }
         try writePrivate(JSONEncoder().encode(Reading(limits)), to: snapshot)
     }

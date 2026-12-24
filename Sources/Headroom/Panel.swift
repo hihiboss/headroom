@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Usage
 
@@ -16,27 +17,133 @@ extension Agent {
     }
 }
 
+// The menu host is reused. Forward changes only while the menu is visible.
+@MainActor
+final class MenuSession: ObservableObject {
+    private var subscription: AnyCancellable?
+    private(set) var placement: MenuPlacement?
+    @Published private(set) var showsContent = true
+    @Published var expanded = false
+
+    func connect(_ model: Dashboard, at placement: MenuPlacement) {
+        self.placement = placement
+        subscription = model.objectWillChange.merge(with: Updates.shared.objectWillChange)
+            .sink { [weak self] in self?.objectWillChange.send() }
+        if expanded { expanded = false }
+        // A quick reopen must also pick up changes made while disconnected.
+        showsContent = true
+    }
+
+    func disconnect(updateView: Bool = true) {
+        guard placement != nil else { return }
+        // Stop the indicator and reset the scroll area without rebuilding the cards.
+        if updateView { objectWillChange.send() }
+        placement = nil
+        subscription = nil
+    }
+
+    func unloadContent() {
+        showsContent = false
+    }
+}
+
+private final class AccountItem: NSMenuItem {
+    private let choose: () -> Void
+
+    init(_ title: String, selected: Bool, choose: @escaping () -> Void) {
+        self.choose = choose
+        super.init(title: title, action: #selector(selectAccount), keyEquivalent: "")
+        target = self
+        state = selected ? .on : .off
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func selectAccount() { choose() }
+}
+
+private struct MenuAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+// Recreating a SwiftUI Menu for each card leaves AppKit observation objects behind.
+// Build the native menu only when the user asks to select an account.
+private struct AccountButton: View {
+    let title: String
+    let pinned: Bool
+    let menu: () -> NSMenu
+    @State private var anchor = NSView()
+
+    var body: some View {
+        Button {
+            menu().popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: anchor)
+        } label: {
+            HStack(spacing: 4) {
+                Label(title, systemImage: pinned ? "pin" : "person.2")
+                    .lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .frame(maxWidth: .infinity).frame(height: 14)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).font(.system(size: 11, weight: .medium))
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+        .background(MenuAnchor(view: anchor).allowsHitTesting(false))
+        .accessibilityLabel(title)
+        .accessibilityHint("표시할 계정 선택")
+        .help("Headroom에 표시할 계정만 바뀝니다. OpenCodex 선택과 기존 대화에서 사용하는 계정은 다를 수 있습니다.")
+    }
+}
+
+// Keep one indicator so refreshes do not repeatedly install native observers.
+private struct RefreshIndicator: NSViewRepresentable {
+    let busy: Bool
+
+    func makeNSView(context: Context) -> NSProgressIndicator {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isDisplayedWhenStopped = false
+        return indicator
+    }
+
+    func updateNSView(_ indicator: NSProgressIndicator, context: Context) {
+        if busy { indicator.startAnimation(nil) }
+        else { indicator.stopAnimation(nil) }
+    }
+}
+
+// Keep the native refresh and settings buttons and scroll view mounted. Recreating
+// them on each open leaves AppKit observers behind.
 struct Panel: View {
-    @ObservedObject var model: Dashboard
-    @ObservedObject private var updates = Updates.shared
+    let model: Dashboard
+    private let updates = Updates.shared
+    @ObservedObject var session = MenuSession()
     var maxHeight: CGFloat = 720
     var dismiss: () -> Void = {}
     let openSettings: () -> Void
-    @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HeadroomIcon(size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Headroom").font(.system(size: 19, weight: .bold, design: .rounded))
-                    Text("Know how much AI you have left.").font(.system(size: 11)).foregroundStyle(.secondary)
+                if session.showsContent {
+                    HeadroomIcon(size: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Headroom").font(.system(size: 19, weight: .bold, design: .rounded))
+                        Text("Know how much AI you have left.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button { model.refresh() } label: {
-                    if model.loading.isEmpty { Image(systemName: "arrow.clockwise").frame(width: 26, height: 26) }
-                    else { ProgressView().controlSize(.small).frame(width: 26, height: 26) }
+                    ZStack {
+                        Image(systemName: "arrow.clockwise").opacity(model.loading.isEmpty ? 1 : 0)
+                        RefreshIndicator(busy: session.placement != nil && !model.loading.isEmpty)
+                            .frame(width: 16, height: 16)
+                    }.frame(width: 26, height: 26)
                 }
                 .buttonStyle(.borderless).disabled(!model.loading.isEmpty)
                 .keyboardShortcut("r").help("새로고침 (⌘R)").accessibilityLabel("새로고침")
@@ -49,38 +156,39 @@ struct Panel: View {
             }
             .padding(.horizontal, 17).padding(.vertical, 14)
             .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits(in: .vertical) {
-                cards.fixedSize(horizontal: false, vertical: true)
-                ScrollView { cards }.scrollBounceBehavior(.basedOnSize)
-            }
+            ScrollView { if session.showsContent { cards } }
+                .scrollBounceBehavior(.basedOnSize)
             HStack(spacing: 8) {
                 Button { openSettings() } label: {
                     Label("설정", systemImage: "gearshape")
                 }
+                .buttonStyle(.borderless).foregroundStyle(.primary)
                 .keyboardShortcut(",").help("설정 (⌘,)")
                 Spacer()
-                if let version = updates.availableVersion {
-                    Button {
-                        dismiss()
-                        updates.check()
-                    } label: {
-                        Label("v\(version) 업데이트", systemImage: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor).lineLimit(1)
+                if session.showsContent {
+                    if let version = updates.availableVersion {
+                        Button {
+                            dismiss()
+                            updates.check()
+                        } label: {
+                            Label("v\(version) 업데이트", systemImage: "arrow.down.circle.fill")
+                                .foregroundStyle(Color.accentColor).lineLimit(1)
+                        }
+                    } else if !model.visibleAgents.isEmpty {
+                        Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                } else if !model.visibleAgents.isEmpty {
-                    Text("5분마다 자동 조회").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Divider().frame(height: 12)
+                    Button { NSApp.terminate(nil) } label: {
+                        Image(systemName: "power").frame(width: 18, height: 18)
+                    }
+                    .keyboardShortcut("q").help("Headroom 종료 (⌘Q)").accessibilityLabel("Headroom 종료")
                 }
-                Divider().frame(height: 12)
-                Button { NSApp.terminate(nil) } label: {
-                    Image(systemName: "power").frame(width: 18, height: 18)
-                }
-                .keyboardShortcut("q").help("Headroom 종료 (⌘Q)").accessibilityLabel("Headroom 종료")
             }
             .font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
             .padding(.horizontal, 20).padding(.vertical, 14)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 374).frame(maxHeight: maxHeight)
+        .frame(width: 374).frame(maxHeight: session.placement?.maximumHeight ?? maxHeight)
         .background(scheme == .dark ? Color(white: 0.125) : Color(red: 0.946, green: 0.956, blue: 0.965))
     }
 
@@ -161,10 +269,10 @@ struct Panel: View {
                 accountPicker(agent, accounts)
             }
             if !limits.isEmpty {
-                rows(expanded ? limits : Array(limits.prefix(4)), agent)
+                rows(session.expanded ? limits : Array(limits.prefix(4)), agent)
             }
             if limits.count > 4 {
-                Button(expanded ? "접기" : "한도 \(limits.count)개 모두 보기") { expanded.toggle() }
+                Button(session.expanded ? "접기" : "한도 \(limits.count)개 모두 보기") { session.expanded.toggle() }
                     .buttonStyle(.link).font(.caption)
             }
             if let error = model.errors[agent] {
@@ -201,39 +309,34 @@ struct Panel: View {
         return "OpenCodex 선택 · " + account.name
     }
 
+    func accountMenu(_ agent: Agent, _ accounts: [QuotaAccount]) -> NSMenu {
+        let menu = NSMenu()
+        let follow = agent == .codex ? "자동 표시 · 최근 사용 우선" : "OpenCodex 선택 따라가기"
+        menu.addItem(AccountItem(follow, selected: model.pinned[agent] == nil) { [model] in
+            model.pick(nil, for: agent)
+        })
+        menu.addItem(.separator())
+        for account in accounts {
+            let summary = accountLimits(account, agent).map { limit in
+                let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
+                let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.detail(model.displayMode)
+                return label + " " + amount
+            }.joined(separator: "  ")
+            let status = account.needsReauth ? "재인증 필요" : summary
+            let name = accountTitle(account, agent) + "   " + status
+            menu.addItem(AccountItem(name, selected: model.pinned[agent] == account.id) { [model, id = account.id] in
+                model.pick(id, for: agent)
+            })
+        }
+        return menu
+    }
+
     @ViewBuilder
     private func accountPicker(_ agent: Agent, _ accounts: [QuotaAccount]) -> some View {
         let selected = model.account(agent)
-        let follow = agent == .codex ? "자동 표시 · 최근 사용 우선" : "OpenCodex 선택 따라가기"
-        Menu {
-            Button {
-                model.pick(nil, for: agent)
-            } label: {
-                if model.pinned[agent] == nil { Label(follow, systemImage: "checkmark") }
-                else { Text(follow) }
-            }
-            Divider()
-            ForEach(accounts) { account in
-                let summary = accountLimits(account, agent).map { limit in
-                    let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
-                    let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.detail(model.displayMode)
-                    return label + " " + amount
-                }.joined(separator: "  ")
-                let status = account.needsReauth ? "재인증 필요" : summary
-                let name = accountTitle(account, agent) + "   " + status
-                Button { model.pick(account.id, for: agent) } label: {
-                    if model.pinned[agent] == account.id { Label(name, systemImage: "checkmark") }
-                    else { Text(name) }
-                }
-            }
-        } label: {
-            Label(displayTitle(selected, agent), systemImage: model.pinned[agent] == nil ? "person.2" : "pin")
-                .lineLimit(1).truncationMode(.middle)
-        }.menuStyle(.borderlessButton).menuIndicator(.visible).controlSize(.small)
-            .frame(maxWidth: .infinity).padding(.horizontal, 8).padding(.vertical, 5)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-            .help("Headroom에 표시할 계정만 바뀝니다. OpenCodex 선택과 기존 대화에서 사용하는 계정은 다를 수 있습니다.")
-
+        AccountButton(title: displayTitle(selected, agent), pinned: model.pinned[agent] != nil) {
+            accountMenu(agent, accounts)
+        }
         if let selected, let other = accounts.first(where: {
             $0.id != selected.id && ($0.active || $0.recentUse != nil || accounts.count == 2)
         }) {

@@ -34,13 +34,14 @@ public struct Limit: Codable, Sendable, Equatable {
     }
 
     public var period: Period? {
-        Period.parse(label.components(separatedBy: " · ").last ?? label)
+        if let period = Period(rawValue: label) { return period }
+        return Period.parse(label.components(separatedBy: " · ").last ?? label)
     }
 
     public static func primary(in limits: [Limit]) -> Limit? {
         // Compare remaining values only within the same time window.
         for period in [Period.fiveHours, .week] {
-            let group = limits.filter { $0.period == period }
+            let group = limits.lazy.filter { $0.period == period }
             if let best = group.min(by: { ($0.remaining ?? .infinity) < ($1.remaining ?? .infinity) }) {
                 return best
             }
@@ -112,6 +113,10 @@ public struct Reading: Codable, Sendable {
 public enum Quota {
     typealias Object = [String: Any]
 
+    static func object(_ data: Data) -> Object? {
+        try? JSONSerialization.jsonObject(with: data) as? Object
+    }
+
     static func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
               n.doubleValue.isFinite else { return nil }
@@ -133,7 +138,7 @@ public enum Quota {
     }
 
     public static func claude(_ data: Data) -> [Limit] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
+        guard let root = object(data),
               let rates = root["rate_limits"] as? Object else { return [] }
         return [("five_hour", "5시간"), ("seven_day", "주간"), ("spend_limit", "지출 한도")].compactMap { key, title in
             guard let window = rates[key] as? Object else { return nil }
@@ -157,9 +162,13 @@ public enum Quota {
     }
 
     public static func antigravity(_ data: Data) -> [Limit] {
-        guard var root = try? JSONSerialization.jsonObject(with: data) as? Object else { return [] }
-        if let response = root["response"] as? String,
-           let nested = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? Object {
+        guard let root = object(data) else { return [] }
+        return antigravity(root)
+    }
+
+    static func antigravity(_ result: Object) -> [Limit] {
+        var root = result
+        if let response = root["response"] as? String, let nested = object(Data(response.utf8)) {
             root = nested
         }
         let quota = root["quota"] as? Object ?? root

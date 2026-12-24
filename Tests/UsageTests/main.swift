@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 func check(_ ok: Bool, line: Int = #line) {
@@ -15,6 +16,67 @@ func claudePercentages() {
     let data = Data(#"{"rate_limits":{"five_hour":{"used_percentage":99.6},"seven_day":{"used_percentage":100},"spend_limit":{"used_percentage":-2}}}"#.utf8)
     check(Quota.claude(data).map(\.display) == ["<1%", "0%"])
     check(Quota.claude(Data(#"{"rate_limits":{"five_hour":{"used_percentage":true}}}"#.utf8)).isEmpty)
+}
+
+func splitCLIResponse() {
+    let bytes = Array(#"  {"text":"닫기 } ] \" \\","list":[{},{"value":"["}]}"#.utf8)
+    for split in 0..<bytes.count {
+        var frame = JSONFrame()
+        check(!frame.append(bytes[..<split]))
+        check(frame.append(bytes[split...]))
+    }
+    var frame = JSONFrame()
+    for index in bytes.indices {
+        check(frame.append(bytes[index...index]) == (index == bytes.count - 1))
+    }
+}
+
+func cliCleanup() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    let cli = home.appendingPathComponent("ocx")
+    func install(_ script: String) throws {
+        try Data(script.utf8).write(to: cli)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+    }
+    let descriptors = try fm.contentsOfDirectory(atPath: "/dev/fd").count
+    let list = #"{"accounts":[{"id":"main","provider":"openai","type":"codex"}],"padding":"%0*d"}"#
+    for script in ["#!/missing/headroom-test\n", "#!/bin/sh\nprintf '{'",
+                   "#!/bin/sh\nprintf '\(list)' 2000000 0"] {
+        try install(script)
+        do {
+            _ = try Client.accounts(.codex, command: cli)
+            fatalError("Unlaunchable, incomplete and oversized responses must fail")
+        } catch QueryError.unavailable {}
+        check(try fm.contentsOfDirectory(atPath: "/dev/fd").count == descriptors)
+    }
+
+    // A complete response must work across reads, even if the writer ignores SIGTERM.
+    try install("""
+    #!/bin/sh
+    trap '' TERM
+    printf '%s' "$$" > "$0.pid"
+    printf '%0200000d' 0 >&2
+    printf '\(list)' 40000 0
+    exec /bin/sleep 10
+    """)
+    let start = ProcessInfo.processInfo.systemUptime
+    check(try Client.accounts(.codex, command: cli).first?.id == "main")
+    check(ProcessInfo.processInfo.systemUptime - start < 10)
+    let pid = try String(contentsOf: cli.appendingPathExtension("pid"), encoding: .utf8)
+    check(waitpid(pid_t(pid)!, nil, WNOHANG) == -1 && errno == ECHILD)
+    check(try fm.contentsOfDirectory(atPath: "/dev/fd").count == descriptors)
+
+    try install("#!/bin/sh\nexec 0<&-\nprintf 'ready'")
+    let child = try CLIProcess(cli, arguments: [], environment: ["HOME": home.path], rpc: true)
+    var ready = pollfd(fd: child.output, events: Int16(POLLIN), revents: 0)
+    check(poll(&ready, 1, 2000) == 1)
+    do {
+        try child.send("closed")
+        fatalError("A closed RPC input must fail without terminating Headroom")
+    } catch QueryError.unavailable {}
 }
 
 func modelGroups() {
@@ -306,6 +368,7 @@ func integration() throws {
     read -r initialized
     read -r query
     printf '%s\n' "$query" | /usr/bin/grep -q 'account/rateLimits/read'
+    printf '{"method":"notice","padding":"%040000d"}\n' 0
     printf '%s\n' '{"method":"notice"}' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23,"windowDurationMins":300}}}}'
     """#)
     try fixture("ocx", #"""
@@ -364,6 +427,18 @@ func integration() throws {
     check(child.terminationStatus == 0)
     check(output.fileHandleForReading.readDataToEndOfFile() == Data(payload.utf8))
     check(link.read()?.limits.first?.display == "90%")
+    let standalone = Process()
+    standalone.environment = child.environment
+    standalone.executableURL = link.capture
+    let input = Pipe(), display = Pipe()
+    standalone.standardInput = input
+    standalone.standardOutput = display
+    try standalone.run()
+    try input.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
+    try input.fileHandleForWriting.close()
+    standalone.waitUntilExit()
+    check(standalone.terminationStatus == 0)
+    check(display.fileHandleForReading.readDataToEndOfFile() == Data("Headroom · 주간 90% 남음\n".utf8))
     let probe = Process()
     let unsafe = home.appendingPathComponent("untrusted")
     try fm.createDirectory(at: unsafe, withIntermediateDirectories: false)
@@ -372,11 +447,16 @@ func integration() throws {
         "HEADROOM_TEST_SECRET": "fixture", "NODE_OPTIONS": "fixture", "OPENAI_API_KEY": "fixture",
         "PATH": unsafe.path + ":/usr/bin:/bin"
     ]) { _, new in new }
-    probe.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    probe.executableURL = URL(fileURLWithPath: CommandLine.arguments.contains("--memory") ? ".build/memory" : CommandLine.arguments[0])
     probe.arguments = ["--fixtures", home.path]
     try probe.run()
     probe.waitUntilExit()
     if probe.terminationStatus != 0 { exit(1) }
+}
+
+if CommandLine.arguments.contains("--memory") {
+    try integration()
+    exit(0)
 }
 
 if CommandLine.arguments.contains("--fixtures") {
@@ -384,6 +464,7 @@ if CommandLine.arguments.contains("--fixtures") {
     check(try Client.query(.codex).limits.first?.display == "77%")
     check(try Client.query(.gemini).limits.first?.display == "40%")
     check(try Client.query(.claude).limits.first?.display == "90%")
+    let descriptors = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
     for agent in Agent.allCases {
         guard let accounts = try? Client.accounts(agent) else {
             print("FAIL: Headroom did not use the bundled OpenCodex executable")
@@ -394,11 +475,14 @@ if CommandLine.arguments.contains("--fixtures") {
         check((accounts[0].recentUse != nil) == (agent == .codex))
         check(accounts[0].limits.map(\.display) == ["95%", "2%"])
     }
+    check(try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count <= descriptors)
     exit(0)
 }
 
 codexWeeklyOnly()
 claudePercentages()
+splitCLIResponse()
+try cliCleanup()
 modelGroups()
 usageDisplay()
 try reversibleLink()
@@ -410,7 +494,7 @@ openCodexAccounts()
 try locations()
 resetCountdown()
 accountIdentity()
-print("13 checks passed")
+print("15 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {
