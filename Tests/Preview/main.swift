@@ -79,6 +79,7 @@ model.setAccounts(Quota.accounts(Data(#"""
 {"accounts":[{"id":"d","provider":"google-antigravity","type":"oauth","active":true,"quota":{"customWindows":[{"label":"Gem","percent":8,"resetAt":\#(reset+5100)},{"label":"Gem (Weekly)","percent":33,"resetAt":\#(reset+270000)}]}}]}
 """#.utf8), agent: .gemini), for: .gemini)
 precondition(model.menuValues.map { $0.text } == ["78%", "9%", "92%"])
+precondition(MenuValue(.claude, limit: model.primary(.claude), now: date).reset == "25m")
 precondition(model.menuValues.allSatisfy { $0.reset?.hasSuffix("m") == true && $0.description.hasSuffix("후 초기화") })
 precondition(model.displayMode == .remaining)
 precondition(Mark.status([]).isTemplate && !Mark.menu.isTemplate)

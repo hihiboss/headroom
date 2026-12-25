@@ -61,6 +61,7 @@ public struct Limit: Codable, Sendable, Equatable {
         let hours = Int(seconds / 3600)
         if hours >= 24 { return "\(hours / 24)d \(hours % 24)h" }
         let minutes = Int(ceil(seconds / 60))
+        if hours == 0 { return "\(minutes)m" }
         return "\(minutes / 60)h \(minutes % 60)m"
     }
 

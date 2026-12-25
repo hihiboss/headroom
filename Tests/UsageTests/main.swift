@@ -328,7 +328,9 @@ func resetCountdown() {
     func remaining(_ seconds: TimeInterval, _ percent: Double = 0) -> String? {
         Limit("5시간", remaining: percent, reset: now.addingTimeInterval(seconds)).waitTime(at: now)
     }
-    check(remaining(1) == "0h 1m")
+    check(remaining(1) == "1m")
+    check(remaining(3_540) == "59m")
+    check(remaining(3_599) == "60m")
     check(remaining(3_600) == "1h 0m")
     check(remaining(4_200) == "1h 10m")
     check(remaining(86_340) == "23h 59m")
@@ -344,9 +346,10 @@ func resetCountdown() {
         Limit(label, remaining: 40, reset: now.addingTimeInterval(seconds)).compactReset(at: now)
     }
     check(compact("5시간", 8_640) == "2h 24m" && compact("Gemini · 5시간", 18_000) == "5h 0m")
-    check(compact("5시간", 1) == "0h 1m" && compact("5시간", 3_599) == "1h 0m")
+    check(compact("5시간", 1) == "1m" && compact("5시간", 3_599) == "60m")
+    check(compact("5시간", 3_600) == "1h 0m")
     check(compact("주간", 327_000) == "3d 18h" && compact("Gemini · 주간", 604_800) == "7d 0h")
-    check(compact("주간", 18_000) == "5h 0m" && compact("주간", 1_500) == "0h 25m")
+    check(compact("주간", 18_000) == "5h 0m" && compact("주간", 1_500) == "25m")
     check(compact("주간", 86_340) == "23h 59m" && compact("주간", 86_399) == "24h 0m")
     check(compact("주간", 86_400) == "1d 0h" && compact("주간", 89_999) == "1d 0h")
     check(compact("일간", 18_000) == "5h 0m" && compact("지출 한도", 176_400) == "2d 1h")
