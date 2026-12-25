@@ -49,12 +49,19 @@ public struct Limit: Codable, Sendable, Equatable {
         return limits.first
     }
 
+    public var isExhausted: Bool { remaining == 0 || count == 0 }
+
     public func waitTime(at now: Date) -> String? {
-        guard remaining == 0 || count == 0, let reset, reset > now else { return nil }
+        isExhausted ? compactReset(at: now) : nil
+    }
+
+    public func compactReset(at now: Date) -> String? {
+        guard let reset, reset > now else { return nil }
         let seconds = reset.timeIntervalSince(now)
         let hours = Int(seconds / 3600)
-        if hours >= 24 { return Self.daysAndHours(hours) }
-        return Self.hoursAndMinutes(Int(ceil(seconds / 60)))
+        if hours >= 24 { return "\(hours / 24)d \(hours % 24)h" }
+        let minutes = Int(ceil(seconds / 60))
+        return "\(minutes / 60)h \(minutes % 60)m"
     }
 
     public static func timeUntil(_ reset: Date, from now: Date) -> String {
@@ -68,24 +75,6 @@ public struct Limit: Codable, Sendable, Equatable {
             return "\(minutes / 60)시간" + (rest == 0 ? "" : " \(rest)분")
         }
         return "\(minutes)분"
-    }
-
-    public func compactReset(at now: Date) -> String? {
-        guard let reset, reset > now else { return nil }
-        let minutes = Int(ceil(reset.timeIntervalSince(now) / 60))
-        // In its final hour, a weekly limit would otherwise read "0d 0h".
-        if minutes >= (period == .week ? 60 : 1440) {
-            return Self.daysAndHours(minutes / 60)
-        }
-        return Self.hoursAndMinutes(minutes)
-    }
-
-    private static func daysAndHours(_ hours: Int) -> String {
-        return "\(hours / 24)d \(hours % 24)h"
-    }
-
-    private static func hoursAndMinutes(_ minutes: Int) -> String {
-        return "\(minutes / 60)h \(minutes % 60)m"
     }
 
     public enum DisplayMode: String, Sendable {

@@ -429,14 +429,12 @@ struct Panel: View {
                         Spacer(minLength: 1)
                         if limit.remaining == nil && limit.count == nil {
                             Text("현재 값 없음").foregroundStyle(.secondary)
-                        } else if let reset = limit.reset {
-                            let wait = limit.waitTime(at: model.now)
-                            let duration = Limit.timeUntil(reset, from: model.now)
-                            if wait != nil {
+                        } else if let reset = limit.reset, let duration = limit.compactReset(at: model.now) {
+                            if limit.isExhausted {
                                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.red)
                             }
-                            Text((wait ?? duration) + " 후 초기화").foregroundStyle(.secondary).fixedSize()
-                                .accessibilityLabel(duration + " 후 초기화")
+                            Text(duration + " 후 초기화").foregroundStyle(.secondary).fixedSize()
+                                .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                                 .help(reset.formatted(date: .long, time: .shortened))
                         }
                     }.font(.system(size: 11))
