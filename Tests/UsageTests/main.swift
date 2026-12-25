@@ -328,10 +328,11 @@ func resetCountdown() {
     func remaining(_ seconds: TimeInterval, _ percent: Double = 0) -> String? {
         Limit("5시간", remaining: percent, reset: now.addingTimeInterval(seconds)).waitTime(at: now)
     }
-    check(remaining(1) == "1분")
-    check(remaining(3_600) == "1시간")
-    check(remaining(4_200) == "1시간 10분")
-    check(remaining(176_400) == "2일 1시간")
+    check(remaining(1) == "0h 1m")
+    check(remaining(3_600) == "1h 0m")
+    check(remaining(4_200) == "1h 10m")
+    check(remaining(176_400) == "49h 0m")
+    check(Limit("주간", remaining: nil, count: 0, reset: now.addingTimeInterval(4_200)).waitTime(at: now) == "1h 10m")
     check(remaining(0) == nil && remaining(-60) == nil)
     check(remaining(300, 0.1) == nil)
     check(Limit("주간", remaining: 0, reset: nil).waitTime(at: now) == nil)

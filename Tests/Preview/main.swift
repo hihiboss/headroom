@@ -97,7 +97,7 @@ for agent in Agent.allCases {
 }
 let zero = Limit("주간", remaining: 0, reset: date.addingTimeInterval(3600))
 let countdown = MenuValue(.codex, limit: zero, now: date)
-precondition(countdown.weekly && countdown.countdown && countdown.text == "1시간")
+precondition(countdown.weekly && countdown.countdown && countdown.text == "1h 0m")
 precondition(countdown.reset == nil && countdown.description == "Codex 주간 1시간 후 초기화")
 precondition(MenuValue(.codex, limit: zero, now: date, mode: .used) == countdown)
 let missing = MenuValue(.codex, limit: Limit("주간", remaining: 0, reset: nil), now: date)
@@ -222,7 +222,7 @@ if !live {
     let values = model.menuValues
     precondition(values[0].weekly && !values[0].countdown && values[0].text == "95%")
     precondition(values[0].reset == "2d 17h" && values[1].reset == nil)
-    precondition(values[1].countdown && values[1].text == "1시간 10분")
+    precondition(values[1].countdown && values[1].text == "1h 10m")
     try capture(VStack(spacing: 0) {
         Image(nsImage: Mark.status(values)).frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.horizontal, 14).frame(height: 29).background(Color(white: 0.08))

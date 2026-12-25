@@ -51,7 +51,7 @@ public struct Limit: Codable, Sendable, Equatable {
 
     public func waitTime(at now: Date) -> String? {
         guard remaining == 0 || count == 0, let reset, reset > now else { return nil }
-        return Self.timeUntil(reset, from: now)
+        return Self.hoursAndMinutes(Int(ceil(reset.timeIntervalSince(now) / 60)))
     }
 
     public static func timeUntil(_ reset: Date, from now: Date) -> String {
@@ -74,6 +74,10 @@ public struct Limit: Codable, Sendable, Equatable {
         if minutes >= (period == .week ? 60 : 1440) {
             return "\(minutes / 1440)d \(minutes / 60 % 24)h"
         }
+        return Self.hoursAndMinutes(minutes)
+    }
+
+    private static func hoursAndMinutes(_ minutes: Int) -> String {
         return "\(minutes / 60)h \(minutes % 60)m"
     }
 

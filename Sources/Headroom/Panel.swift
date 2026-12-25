@@ -239,10 +239,10 @@ struct Panel: View {
                 Spacer()
                 if let value = model.primary(agent) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        if let wait = value.waitTime(at: model.now) {
+                        if let wait = value.waitTime(at: model.now), let reset = value.reset {
                             Label(wait, systemImage: "clock.arrow.circlepath")
                                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(.red)
-                                .accessibilityLabel(wait + " 후 초기화")
+                                .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                         } else {
                             Text(value.display(model.displayMode)).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle((value.remaining ?? 100) <= 10 ? Color.red : .primary)
@@ -350,8 +350,9 @@ struct Panel: View {
                 if let value {
                     if value.period == .week { weeklyIcon }
                     else { Text(value.label).lineLimit(1) }
-                    if let wait = value.waitTime(at: model.now) {
+                    if let wait = value.waitTime(at: model.now), let reset = value.reset {
                         Label(wait, systemImage: "clock.arrow.circlepath")
+                            .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                     } else { Text(value.detail(model.displayMode)).monospacedDigit() }
                 } else { Text(other.needsReauth ? "재인증 필요" : "—") }
             }
@@ -429,10 +430,13 @@ struct Panel: View {
                         if limit.remaining == nil && limit.count == nil {
                             Text("현재 값 없음").foregroundStyle(.secondary)
                         } else if let reset = limit.reset {
-                            if limit.waitTime(at: model.now) != nil {
+                            let wait = limit.waitTime(at: model.now)
+                            let duration = Limit.timeUntil(reset, from: model.now)
+                            if wait != nil {
                                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.red)
                             }
-                            Text(Limit.timeUntil(reset, from: model.now) + " 후 초기화").foregroundStyle(.secondary).fixedSize()
+                            Text((wait ?? duration) + " 후 초기화").foregroundStyle(.secondary).fixedSize()
+                                .accessibilityLabel(duration + " 후 초기화")
                                 .help(reset.formatted(date: .long, time: .shortened))
                         }
                     }.font(.system(size: 11))

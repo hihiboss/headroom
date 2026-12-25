@@ -25,11 +25,13 @@ struct MenuValue: Equatable, Sendable {
         weekly = limit?.period == .week
         let wait = limit?.waitTime(at: now)
         countdown = wait != nil
-        text = (wait ?? limit?.display(mode) ?? "—") + (stale && limit != nil ? "*" : "")
+        let marker = stale && limit != nil ? "*" : ""
+        text = (wait ?? limit?.display(mode) ?? "—") + marker
         // An exhausted limit already shows its reset time as the main text.
         reset = countdown ? nil : limit?.compactReset(at: now)
         let suffix = countdown ? "후 초기화" : limit?.suffix(mode)
-        var description = agent.rawValue + (weekly ? " 주간 " : " ") + text + (suffix.map { " " + $0 } ?? "")
+        let spokenWait = countdown ? limit?.reset.map { Limit.timeUntil($0, from: now) + marker } : nil
+        var description = agent.rawValue + (weekly ? " 주간 " : " ") + (spokenWait ?? text) + (suffix.map { " " + $0 } ?? "")
         if reset != nil, let date = limit?.reset {
             description += " · " + Limit.timeUntil(date, from: now) + " 후 초기화"
         }
