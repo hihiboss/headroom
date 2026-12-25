@@ -36,6 +36,7 @@ extension Agent {
             context.strokePath()
         case .claude:
             context.translateBy(x: 10, y: 10)
+            context.setStrokeColor(NSColor.black.cgColor)
             context.setLineWidth(1.7)
             for angle in [10, 51, 83, 115, 149, 180, 211, 231, 264, 289, 318, 347] {
                 let radians = CGFloat(angle) * .pi / 180
@@ -61,19 +62,27 @@ enum Mark {
             gauge.isTemplate = true
             return gauge
         }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let resetFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium)
+        let singleFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let usageFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        let resetFont = NSFont.systemFont(ofSize: 9, weight: .medium, width: .condensed)
+        func measure(_ text: String, font: NSFont) -> (text: NSString, font: NSFont, size: NSSize) {
+            let string = text as NSString
+            return (string, font, string.size(withAttributes: [.font: font]))
+        }
+        // Reserve a full percentage and time so the next agent stays put across updates.
+        let columnWidth = max(measure("100%", font: usageFont).size.width,
+                              measure("23h 59m", font: resetFont).size.width)
         let entries = values.map { value in
             let icons = [value.weekly ? "calendar" : nil, value.countdown ? "clock.arrow.circlepath" : nil].compactMap { $0 }
-            let reset = value.reset as NSString?
-            let width = ceil(max((value.text as NSString).size(withAttributes: [.font: font]).width,
-                                 reset?.size(withAttributes: [.font: resetFont]).width ?? 0))
-            return (value.agent, icons, value.text as NSString, width, reset)
+            let reset = value.reset.map { measure($0, font: resetFont) }
+            let primary = measure(value.text, font: reset == nil ? singleFont : usageFont)
+            let width = ceil(max(primary.size.width, reset?.size.width ?? 0, reset == nil ? 0 : columnWidth))
+            return (agent: value.agent, icons: icons, primary: primary, width: width, reset: reset)
         }
-        let width = entries.reduce(CGFloat.zero) { $0 + $1.3 + 29 + CGFloat($1.1.count * 16) } - 8
+        let width = entries.reduce(CGFloat.zero) { $0 + $1.width + 29 + CGFloat($1.icons.count * 16) } - 8
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
-            for (agent, icons, value, textWidth, reset) in entries {
+            for (agent, icons, primary, textWidth, reset) in entries {
                 agent.drawStatusGlyph(at: x)
                 for name in icons {
                     let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
@@ -82,14 +91,16 @@ enum Mark {
                     icon?.draw(in: NSRect(x: x + 21, y: 3, width: 14, height: 14))
                     x += 16
                 }
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+                let attrs: [NSAttributedString.Key: Any] = [.font: primary.font, .foregroundColor: NSColor.black]
                 if let reset {
-                    // Position both lines by baseline so they fit the 20-point menu bar image.
-                    value.draw(at: NSPoint(x: x + 21, y: 10 + font.descender), withAttributes: attrs)
-                    reset.draw(at: NSPoint(x: x + 21, y: 2 + resetFont.descender),
-                               withAttributes: [.font: resetFont, .foregroundColor: NSColor.black])
+                    // Center each line on the same axis, with fixed baselines in the 20-point image.
+                    let center = x + 21 + textWidth / 2
+                    primary.text.draw(at: NSPoint(x: center - primary.size.width / 2, y: 10.5 + primary.font.descender),
+                                      withAttributes: attrs)
+                    reset.text.draw(at: NSPoint(x: center - reset.size.width / 2, y: 2 + reset.font.descender),
+                                    withAttributes: [.font: reset.font, .foregroundColor: NSColor.black.withAlphaComponent(0.8)])
                 } else {
-                    value.draw(at: NSPoint(x: x + 21, y: (20 - value.size(withAttributes: attrs).height) / 2), withAttributes: attrs)
+                    primary.text.draw(at: NSPoint(x: x + 21, y: (20 - primary.size.height) / 2), withAttributes: attrs)
                 }
                 x += 29 + textWidth
             }

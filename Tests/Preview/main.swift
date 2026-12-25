@@ -85,6 +85,14 @@ precondition(model.displayMode == .remaining)
 precondition(Mark.status([]).isTemplate && !Mark.menu.isTemplate)
 let status = Mark.status(model.menuValues)
 precondition(status.isTemplate && status.accessibilityDescription?.contains("Codex 78% 남음") == true)
+// Two-line entries should keep the same footprint as digits and time units change.
+let shortUsage = MenuValue(.codex, limit: Limit("5시간", remaining: 9, reset: date.addingTimeInterval(300)), now: date)
+let fullUsage = MenuValue(.codex, limit: Limit("5시간", remaining: 100, reset: date.addingTimeInterval(86_340)), now: date)
+let columnSize = Mark.status([shortUsage]).size
+precondition(columnSize.height == 20 && Mark.status([fullUsage]).size == columnSize)
+precondition(model.menuValues.allSatisfy { Mark.status([$0]).size == columnSize })
+let longCount = Limit("모델 한도", remaining: nil, count: 12345, reset: date.addingTimeInterval(300))
+precondition(Mark.status([MenuValue(.gemini, limit: longCount, now: date)]).size.width > columnSize.width)
 model.displayMode = .used
 precondition(model.menuValues.map(\.text) == ["22%", "91%", "8%"])
 precondition(Dashboard(start: false, defaults: testDefaults).displayMode == .used)
