@@ -11,12 +11,14 @@ public struct Limit: Codable, Sendable, Equatable {
     public let remaining: Double?
     public let count: Int?
     public let reset: Date?
+    private let windowMinutes: Int?
 
-    public init(_ label: String, remaining: Double?, count: Int? = nil, reset: Date?) {
+    public init(_ label: String, remaining: Double?, count: Int? = nil, reset: Date?, windowMinutes: Int? = nil) {
         self.label = label
         self.remaining = remaining
         self.count = count
         self.reset = reset
+        self.windowMinutes = windowMinutes
     }
 
     public enum Period: String, Sendable {
@@ -86,6 +88,25 @@ public struct Limit: Codable, Sendable, Equatable {
         remaining.map { mode == .used ? 100 - $0 : $0 }
     }
 
+    // At an even pace, the share of quota left matches the share of time left.
+    public func paceFraction(_ mode: DisplayMode, at now: Date) -> Double? {
+        guard remaining != nil, let reset else { return nil }
+        let duration: TimeInterval
+        if let windowMinutes {
+            duration = Double(windowMinutes) * 60
+        } else {
+            switch period {
+            case .fiveHours: duration = 5 * 3600
+            case .week: duration = 7 * 86_400
+            case nil: return nil
+            }
+        }
+        let secondsLeft = reset.timeIntervalSince(now)
+        guard secondsLeft > 0, secondsLeft <= duration else { return nil }
+        let fraction = secondsLeft / duration
+        return mode == .remaining ? fraction : 1 - fraction
+    }
+
     public var display: String { display(.remaining) }
 
     public func display(_ mode: DisplayMode) -> String {
@@ -133,9 +154,9 @@ public enum Quota {
         return f.date(from: s)
     }
 
-    static func used(_ value: Any?, label: String, reset: Any?) -> Limit? {
+    static func used(_ value: Any?, label: String, reset: Any?, windowMinutes: Int? = nil) -> Limit? {
         guard let n = number(value), (0...100).contains(n) else { return nil }
-        return Limit(label, remaining: 100 - n, reset: date(reset))
+        return Limit(label, remaining: 100 - n, reset: date(reset), windowMinutes: windowMinutes)
     }
 
     public static func claude(_ data: Data) -> [Limit] {
@@ -152,13 +173,14 @@ public enum Quota {
         return ["primary", "secondary"].compactMap { key in
             guard let w = rates[key] as? Object else { return nil }
             let label: String
-            switch w["windowDurationMins"] as? Int {
+            let minutes = w["windowDurationMins"] as? Int
+            switch minutes {
             case 10080: label = "주간"
             case 1440: label = "일간"
             case let m? where m > 0: label = m % 60 == 0 ? "\(m / 60)시간" : "\(m)분"
             default: label = key == "primary" ? "기본" : "추가"
             }
-            return used(w["usedPercent"], label: label, reset: w["resetsAt"])
+            return used(w["usedPercent"], label: label, reset: w["resetsAt"], windowMinutes: minutes)
         }
     }
 

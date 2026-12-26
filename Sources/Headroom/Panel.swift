@@ -215,6 +215,8 @@ struct Panel: View {
         }.padding(.horizontal, 12)
     }
 
+    private var cardBackground: Color { scheme == .dark ? Color(white: 0.18) : .white }
+
     private func card(_ agent: Agent) -> some View {
         let current = model.limits(agent)
         let limits = rowsForDisplay(current)
@@ -285,7 +287,7 @@ struct Panel: View {
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(scheme == .dark ? Color(white: 0.18) : .white, in: RoundedRectangle(cornerRadius: 14))
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(.primary.opacity(0.055)))
     }
 
@@ -444,12 +446,31 @@ struct Panel: View {
                                 GeometryReader { geo in
                                     Capsule().fill(agent.fill)
                                         .frame(width: geo.size.width * value / 100)
+                                    if let fraction = limit.paceFraction(model.displayMode, at: model.now) {
+                                        paceMarker(fraction, in: geo.size)
+                                    }
                                 }
                             }
                     }
                 }.accessibilityElement(children: .combine)
             }
         }
+    }
+
+    private func paceMarker(_ fraction: Double, in size: CGSize) -> some View {
+        let remaining = model.displayMode == .remaining
+        let time = remaining ? "남은 시간" : "경과 시간"
+        let label = "사용 속도 기준선 · " + time + " " + fraction.formatted(.percent.precision(.fractionLength(0)))
+        let hint = remaining ? "막대가 선에 못 미치면 사용 속도가 빠릅니다." : "막대가 선을 넘으면 사용 속도가 빠릅니다."
+        let x = min(max(1, (size.width * fraction).rounded()), size.width - 1)
+        return Capsule().fill(.primary.opacity(0.85))
+            .frame(width: 2, height: 10)
+            .background { Capsule().fill(cardBackground).padding(-1) }
+            .position(x: x, y: size.height / 2)
+            .contentShape(Rectangle())
+            .help(label + "\n" + hint)
+            .accessibilityElement()
+            .accessibilityLabel(label)
     }
 
     private var weeklyIcon: some View {
