@@ -36,6 +36,7 @@ extension Agent {
             context.strokePath()
         case .claude:
             context.translateBy(x: 10, y: 10)
+            context.setStrokeColor(NSColor.black.cgColor)
             context.setLineWidth(1.7)
             for angle in [10, 51, 83, 115, 149, 180, 211, 231, 264, 289, 318, 347] {
                 let radians = CGFloat(angle) * .pi / 180
@@ -55,43 +56,65 @@ extension Agent {
 }
 
 enum Mark {
+    private static func drawWeeklyBadge(at x: CGFloat) {
+        let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+            .applying(.init(paletteColors: [.black]))
+        guard let calendar = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?.withSymbolConfiguration(config),
+              let context = NSGraphicsContext.current?.cgContext else { return }
+        // Cut a transparent border out of the provider glyph for either menu bar appearance.
+        context.saveGState()
+        context.setBlendMode(.clear)
+        context.addPath(CGPath(roundedRect: CGRect(x: x + 9, y: 0, width: 13, height: 11.5),
+                               cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+        context.fillPath()
+        context.restoreGState()
+        calendar.draw(in: NSRect(x: x + 9.5, y: 0, width: 12, height: 11))
+    }
+
     @MainActor static func status(_ values: [MenuValue]) -> NSImage {
         guard !values.isEmpty else {
             let gauge = NSImage(systemSymbolName: "speedometer", accessibilityDescription: "Headroom")!
             gauge.isTemplate = true
             return gauge
         }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let resetFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium)
-        let entries = values.map { value in
-            let icons = [value.weekly ? "calendar" : nil, value.countdown ? "clock.arrow.circlepath" : nil].compactMap { $0 }
-            let reset = value.reset as NSString?
-            let width = ceil(max((value.text as NSString).size(withAttributes: [.font: font]).width,
-                                 reset?.size(withAttributes: [.font: resetFont]).width ?? 0))
-            return (value.agent, icons, value.text as NSString, width, reset)
+        let usageFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        let exhaustedFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let resetFont = NSFont.systemFont(ofSize: 9, weight: .medium, width: .condensed)
+        func measure(_ text: String, font: NSFont) -> (text: NSString, font: NSFont, size: NSSize) {
+            let string = text as NSString
+            return (string, font, string.size(withAttributes: [.font: font]))
         }
-        let width = entries.reduce(CGFloat.zero) { $0 + $1.3 + 29 + CGFloat($1.1.count * 16) } - 8
+        // Reserve a full percentage and time so the next agent stays put across updates.
+        let columnWidth = ceil(max(measure("100%", font: usageFont).size.width,
+                                   measure("23h 59m", font: resetFont).size.width))
+        let entries = values.map { value in
+            let reset = value.reset.map { measure($0, font: resetFont) }
+            var primary = measure(value.text, font: value.countdown ? exhaustedFont : usageFont)
+            if primary.size.width > columnWidth {
+                // Fit the stale marker in the column. Only unusually long counts need more space.
+                primary = measure(value.text, font: .systemFont(ofSize: 11, weight: .semibold, width: .condensed))
+            }
+            let width = ceil(max(columnWidth, primary.size.width, reset?.size.width ?? 0))
+            return (value: value, primary: primary, reset: reset, width: width)
+        }
+        let glyphWidth: CGFloat = 21
+        let spacing: CGFloat = 8
+        let width = entries.reduce(CGFloat.zero) { $0 + glyphWidth + $1.width + spacing } - spacing
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
-            for (agent, icons, value, textWidth, reset) in entries {
-                agent.drawStatusGlyph(at: x)
-                for name in icons {
-                    let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-                        .applying(.init(paletteColors: [.black]))
-                    let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
-                    icon?.draw(in: NSRect(x: x + 21, y: 3, width: 14, height: 14))
-                    x += 16
-                }
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            for (value, primary, reset, textWidth) in entries {
+                value.agent.drawStatusGlyph(at: x)
+                if value.weekly { drawWeeklyBadge(at: x) }
+                let center = x + glyphWidth + textWidth / 2
+                let primaryY = reset == nil ? (20 - primary.size.height) / 2 : 10.5 + primary.font.descender
+                let attrs: [NSAttributedString.Key: Any] = [.font: primary.font, .foregroundColor: NSColor.black]
+                primary.text.draw(at: NSPoint(x: center - primary.size.width / 2, y: primaryY), withAttributes: attrs)
                 if let reset {
-                    // Position both lines by baseline so they fit the 20-point menu bar image.
-                    value.draw(at: NSPoint(x: x + 21, y: 10 + font.descender), withAttributes: attrs)
-                    reset.draw(at: NSPoint(x: x + 21, y: 2 + resetFont.descender),
-                               withAttributes: [.font: resetFont, .foregroundColor: NSColor.black])
-                } else {
-                    value.draw(at: NSPoint(x: x + 21, y: (20 - value.size(withAttributes: attrs).height) / 2), withAttributes: attrs)
+                    let color = NSColor.black.withAlphaComponent(value.countdown ? 1 : 0.8)
+                    reset.text.draw(at: NSPoint(x: center - reset.size.width / 2, y: 2 + reset.font.descender),
+                                    withAttributes: [.font: reset.font, .foregroundColor: color])
                 }
-                x += 29 + textWidth
+                x += glyphWidth + textWidth + spacing
             }
             return true
         }

@@ -323,6 +323,30 @@ func accountIdentity() {
     check(!main[0].decreased(since: spent[0]))
 }
 
+func paceReference() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let reset = now.addingTimeInterval(3 * 3600)
+    let session = Limit("5시간", remaining: 15, reset: reset)
+    check(session.paceFraction(.used, at: now) == 0.4)
+    check(session.paceFraction(.remaining, at: now) == 0.6)
+    check(session.paceFraction(.used, at: now.addingTimeInterval(-7200)) == 0)
+    check(session.paceFraction(.remaining, at: now.addingTimeInterval(-7200)) == 1)
+    check(session.paceFraction(.used, at: now.addingTimeInterval(-7201)) == nil)
+    check(session.paceFraction(.remaining, at: reset) == nil)
+    check(session.paceFraction(.used, at: reset.addingTimeInterval(1)) == nil)
+
+    let week = Limit("Gemini · 주간", remaining: 0, reset: now.addingTimeInterval(42 * 3600))
+    check(week.paceFraction(.remaining, at: now) == 0.25)
+    check(week.paceFraction(.used, at: now) == 0.75)
+    let daily = Quota.codex(["rateLimits": ["primary": [
+        "usedPercent": 20, "windowDurationMins": 1440, "resetsAt": Int(reset.timeIntervalSince1970)
+    ]]])
+    check(daily.first?.paceFraction(.remaining, at: now) == 0.125)
+    check(Limit("주간", remaining: 25, reset: nil).paceFraction(.used, at: now) == nil)
+    check(Limit("5시간", remaining: nil, count: 12, reset: reset).paceFraction(.used, at: now) == nil)
+    check(Limit("지출 한도", remaining: 25, reset: reset).paceFraction(.used, at: now) == nil)
+}
+
 func resetCountdown() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     func remaining(_ seconds: TimeInterval, _ percent: Double = 0) -> String? {
@@ -502,9 +526,10 @@ try edgeCases()
 try integration()
 openCodexAccounts()
 try locations()
+paceReference()
 resetCountdown()
 accountIdentity()
-print("15 checks passed")
+print("16 checks passed")
 if CommandLine.arguments.contains("--live") {
     for agent in Agent.allCases {
         do {
