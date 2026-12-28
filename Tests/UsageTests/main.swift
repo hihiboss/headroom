@@ -226,6 +226,8 @@ func openCodexAccounts() {
     check(accounts[1].active && !accounts[1].name.contains("private"))
     check(accounts[1].limits.map(\.display) == ["70%", "0%"])
     check(Limit.primary(in: accounts[1].limits)?.display == "70%")
+    check(Limit.primary(in: accounts[1].limits, preferring: .week)?.isExhausted == true)
+    check(Limit.primary(in: [accounts[1].limits[0]], preferring: .week)?.period == .fiveHours)
     check(accounts[2].limits.map(\.display) == ["62%"])
     check(Limit.primary(in: accounts[2].limits)?.period == .week)
     let invalid = Quota.accounts(data, agent: .claude)
@@ -233,6 +235,10 @@ func openCodexAccounts() {
     let groups = Quota.accounts(data, agent: .gemini)[0].limits
     check(groups.map(\.label) == ["Gemini · 주간", "Gemini · 5시간", "Claude · 5시간", "Claude · 주간"])
     check(Limit.primary(in: groups)?.display == "65%")
+    check(Limit.primary(in: groups, preferring: .week) == groups[0])
+    let daily = Limit("일간", remaining: 20, reset: nil)
+    check(Limit.primary(in: [daily], preferring: .week) == daily)
+    check(Limit.primary(in: [], preferring: .week) == nil)
     check(Quota.accounts(Data("{}".utf8), agent: .codex).isEmpty)
 }
 

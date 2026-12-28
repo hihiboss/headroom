@@ -25,6 +25,10 @@ public struct Limit: Codable, Sendable, Equatable {
         case fiveHours = "5시간"
         case week = "주간"
 
+        public var displayOrder: [Period] {
+            self == .fiveHours ? [.fiveHours, .week] : [.week, .fiveHours]
+        }
+
         static func parse(_ raw: String) -> Period? {
             let key = raw.lowercased().filter { $0.isLetter || $0.isNumber }
             switch key {
@@ -40,9 +44,9 @@ public struct Limit: Codable, Sendable, Equatable {
         return Period.parse(label.components(separatedBy: " · ").last ?? label)
     }
 
-    public static func primary(in limits: [Limit]) -> Limit? {
+    public static func primary(in limits: [Limit], preferring preferredPeriod: Period = .fiveHours) -> Limit? {
         // Compare remaining values only within the same time window.
-        for period in [Period.fiveHours, .week] {
+        for period in preferredPeriod.displayOrder {
             let group = limits.lazy.filter { $0.period == period }
             if let best = group.min(by: { ($0.remaining ?? .infinity) < ($1.remaining ?? .infinity) }) {
                 return best

@@ -115,6 +115,8 @@ final class SettingsPanel: NSScrollView {
     private let notice = NSTextField(labelWithString: "")
     private lazy var display = NSSegmentedControl(labels: ["사용량", "남은 사용량"], trackingMode: .selectOne,
                                                   target: self, action: #selector(selectMode))
+    private lazy var priority = NSSegmentedControl(labels: ["5시간", "주간"], trackingMode: .selectOne,
+                                                   target: self, action: #selector(selectPeriod))
     private lazy var target = popup("표시 대상", [], #selector(selectAgent))
     private var agents: [Agent?] = []
     private let lastCheck = NSTextField(labelWithString: "")
@@ -215,14 +217,17 @@ final class SettingsPanel: NSScrollView {
         backup.add(button("백업 삭제…", #selector(deleteBackups)), 345, 27, 83, 25)
         backup.add(notice, -2, 57, 432, 15)
 
-        form.add(limits, 20, 0, 428, 108)
+        form.add(limits, 20, 0, 428, 156)
         display.setAccessibilityLabel("한도 표시")
         limits.add(text("한도 표시", title), 12, 17, 200, 18)
         limits.add(display, 252, 14, 162, 25)
-        limits.separators = [48]
-        limits.add(text("메뉴 막대", title), 12, 59, 210, 17)
-        limits.add(text("5시간 한도를 우선 표시합니다.", body, secondary: true), 12, 79, 230, 16)
-        limits.add(target, 268, 65, 146, 25)
+        limits.separators = [48, 108]
+        priority.setAccessibilityLabel("한도 우선순위")
+        limits.add(text("한도 우선순위", title), 12, 59, 210, 17)
+        limits.add(text("메뉴 막대와 팝업에 먼저 표시합니다.", body, secondary: true), 12, 79, 230, 16)
+        limits.add(priority, 252, 65, 162, 25)
+        limits.add(text("메뉴 막대 표시 대상", title), 12, 123, 210, 18)
+        limits.add(target, 252, 120, 162, 25)
 
         form.add(updater, 20, 0, 428, 78)
         updater.add(text("앱 업데이트", title), 12, 17, 83, 18)
@@ -318,6 +323,8 @@ final class SettingsPanel: NSScrollView {
         if notice.stringValue != messageText { notice.stringValue = messageText }
         let mode = model.displayMode == .used ? 0 : 1
         if display.selectedSegment != mode { display.selectedSegment = mode }
+        let preferred = model.preferredPeriod == .fiveHours ? 0 : 1
+        if priority.selectedSegment != preferred { priority.selectedSegment = preferred }
         let visible: [Agent?] = [nil] + model.visibleAgents
         if agents != visible {
             agents = visible
@@ -459,6 +466,7 @@ final class SettingsPanel: NSScrollView {
         if Dashboard.retentionOptions.indices.contains(index) { model?.backupDays = Dashboard.retentionOptions[index] }
     }
     @objc private func selectMode() { model?.displayMode = display.selectedSegment == 0 ? .used : .remaining }
+    @objc private func selectPeriod() { model?.preferredPeriod = priority.selectedSegment == 0 ? .fiveHours : .week }
     @objc private func selectAgent() {
         let index = target.indexOfSelectedItem
         if agents.indices.contains(index) { model?.selected = agents[index] }
