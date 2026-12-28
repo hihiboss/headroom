@@ -245,8 +245,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func openSettings() {
         loadedMenu?.prepareForSettings()
-        SettingsWindow.show(model)
         if isMenuVisible { closeMenu() }
+        SettingsWindow.show(model)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

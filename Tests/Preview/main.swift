@@ -1,8 +1,25 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import Usage
 
 let app = NSApplication.shared
+if CommandLine.arguments.contains("--other-window") {
+    app.setActivationPolicy(.accessory)
+    app.finishLaunching()
+    let cover = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 740),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+    cover.title = "Window ordering test"
+    cover.level = .floating
+    cover.center()
+    cover.makeKeyAndOrderFront(nil)
+    cover.orderFrontRegardless()
+    app.activate()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    FileHandle.standardOutput.write(Data(String(cover.windowNumber).utf8))
+    withExtendedLifetime(cover) { RunLoop.main.run(until: Date().addingTimeInterval(20)) }
+    exit(0)
+}
 if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
     precondition(Bundle.main.bundleIdentifier?.hasPrefix("local.headroom.preview.") == true)
     let updates = Updates.shared
@@ -91,6 +108,10 @@ let shortUsage = MenuValue(.codex, limit: Limit("5시간", remaining: 9, reset: 
 let fullUsage = MenuValue(.codex, limit: Limit("5시간", remaining: 100, reset: date.addingTimeInterval(86_340)), now: date)
 let columnSize = Mark.status([shortUsage]).size
 precondition(columnSize.height == 20 && Mark.status([fullUsage]).size == columnSize)
+for seconds in [11 * 3600 + 11 * 60, 20 * 3600 + 50 * 60] {
+    let limit = Limit("주간", remaining: 100, reset: date.addingTimeInterval(TimeInterval(seconds)))
+    precondition(Mark.status([MenuValue(.claude, limit: limit, now: date, stale: true)]).size == columnSize)
+}
 precondition(model.menuValues.allSatisfy { Mark.status([$0]).size == columnSize })
 let longCount = Limit("모델 한도", remaining: nil, count: 12345, reset: date.addingTimeInterval(300))
 precondition(Mark.status([MenuValue(.gemini, limit: longCount, now: date)]).size.width > columnSize.width)
@@ -214,9 +235,48 @@ if !live {
     let form = shortSettings.documentView!
     form.scroll(NSPoint(x: 0, y: form.frame.height - 360))
     precondition(shortSettings.documentVisibleRect.maxY == form.frame.height)
-    let tallSettings = SettingsPanel(model: model, maxHeight: 1200)
+    // Never register the preview or change the user's login items.
+    final class TestLoginItem: LoginItem {
+        var status = SMAppService.Status.notRegistered
+        var needsApproval = false
+        func register() throws {
+            precondition(status == .notRegistered)
+            if needsApproval {
+                status = .requiresApproval
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            status = .enabled
+        }
+        func unregister() throws {
+            precondition(status == .enabled)
+            status = .notRegistered
+        }
+    }
+    let item = TestLoginItem()
+    let tallSettings = SettingsPanel(model: model, maxHeight: 1200, loginItem: item)
     precondition(!tallSettings.hasVerticalScroller && tallSettings.frame.height == form.frame.height)
     precondition(tallSettings.frame.height > 450 && tallSettings.frame.height < 1200)
+    let header = tallSettings.documentView!.subviews.compactMap { $0 as? NSButton }
+    let login = header.first { $0.title == "로그인 시 자동으로 열기" }!
+    let approval = header.first { $0.title == "시스템 설정에서 허용…" }!
+    precondition(item.status == .notRegistered && login.state == .off && approval.isHidden)
+    login.performClick(nil)
+    precondition(item.status == .enabled && login.state == .on)
+    login.performClick(nil)
+    precondition(item.status == .notRegistered && login.state == .off)
+    item.needsApproval = true
+    login.performClick(nil)
+    precondition(login.state == .off && !login.isEnabled && !approval.isHidden)
+    precondition(!login.frame.intersects(approval.frame))
+    try capture(tallSettings, file: "settings-approval")
+    item.status = .enabled
+    tallSettings.refreshLoginItem()
+    precondition(login.state == .on && login.isEnabled && approval.isHidden)
+    tallSettings.disconnect()
+    item.status = .notRegistered
+    tallSettings.connect(maxHeight: 1200)
+    precondition(login.state == .off)
+    print("Login item registration, removal, approval and external changes passed")
     try capture(limited.environment(\.colorScheme, .dark), file: "compact")
     let suiteName = "headroom.preview." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -374,6 +434,21 @@ if CommandLine.arguments.contains("--window-test") {
         }
     }
 
+    // Compare only the two test processes, even if a system overlay covers the screen.
+    app.deactivate()
+    let coverProcess = Process()
+    coverProcess.executableURL = Bundle.main.executableURL
+    coverProcess.arguments = ["--other-window"]
+    let pipe = Pipe()
+    coverProcess.standardOutput = pipe
+    try coverProcess.run()
+    let coverID = Int(String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self))!
+    func orderRelativeToCover(_ window: NSWindow) -> [Int] {
+        let windows = NSWindow.windowNumbers(options: .allApplications) ?? []
+        return windows.map(\.intValue).filter { $0 == window.windowNumber || $0 == coverID }
+    }
+    precondition(orderRelativeToCover(host) == [coverID, host.windowNumber])
+
     var settingsTimes: [Double] = []
     weak var menuView: NSView?
     func exerciseSettings() -> (NSWindow, NSWindow) {
@@ -402,6 +477,8 @@ if CommandLine.arguments.contains("--window-test") {
         let settings = app.windows.filter { $0.title == "Headroom 설정" }
         precondition(settings.count == 1 && settings[0].isVisible)
         let window = settings[0]
+        precondition(orderRelativeToCover(window) == [window.windowNumber, coverID],
+                     "Settings must open in front of the other application")
         precondition(window.contentLayoutRect.width >= 468 && window.contentLayoutRect.height >= 450)
         precondition(window.contentView is SettingsPanel)
         window.close()
@@ -415,6 +492,7 @@ if CommandLine.arguments.contains("--window-test") {
         let (nextPopup, nextWindow) = exerciseSettings()
         precondition(nextPopup === popup && nextWindow === window && nextWindow.contentView === settings)
     }
+    coverProcess.terminate()
     let reopens = settingsTimes.dropFirst().sorted()
     precondition(reopens.count == 9, "Each Settings click must present a visible window")
     print(String(format: "Settings click to display, median of 9 reopens: %.2f ms", reopens[reopens.count / 2]))

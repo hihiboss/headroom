@@ -1,6 +1,15 @@
 import Combine
+import ServiceManagement
 import SwiftUI
 import Usage
+
+protocol LoginItem {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+
+extension SMAppService: LoginItem {}
 
 struct HeadroomIcon: View {
     let size: CGFloat
@@ -23,7 +32,7 @@ final class SettingsWindow: NSWindow {
         contentView = panel
         title = "Headroom 설정"
         isReleasedWhenClosed = false
-        collectionBehavior = .moveToActiveSpace
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         animationBehavior = .none
         center()
     }
@@ -36,8 +45,21 @@ final class SettingsWindow: NSWindow {
         guard let window = current else { return }
         window.panel.connect()
         if window.isMiniaturized { window.deminiaturize(nil) }
-        if !NSApp.isActive { NSApp.activate() }
+        // A nonactivating menu can leave another app's floating panel in front.
+        NSApp.activate()
+        window.level = .floating
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        panel.refreshLoginItem()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        level = .normal
     }
 
     override func close() {
@@ -103,6 +125,9 @@ final class SettingsPanel: NSScrollView {
     private var pending = false
     private var maximumHeight: CGFloat = 720
 
+    private let loginItem: any LoginItem
+    private lazy var login = NSButton(checkboxWithTitle: "로그인 시 자동으로 열기", target: self, action: #selector(toggleLogin))
+    private lazy var approval = button("시스템 설정에서 허용…", #selector(openLoginItems))
     private let checkLabel = NSTextField(labelWithString: "")
     private let checkIcon = NSImageView()
     private let path = NSTextField(wrappingLabelWithString: "")
@@ -124,8 +149,9 @@ final class SettingsPanel: NSScrollView {
     private lazy var automatic = NSButton(checkboxWithTitle: "자동으로 확인", target: self, action: #selector(toggleChecks))
     private lazy var install = NSButton(checkboxWithTitle: "자동 다운로드 및 설치", target: self, action: #selector(toggleInstall))
 
-    init(model: Dashboard, maxHeight: CGFloat? = nil) {
+    init(model: Dashboard, maxHeight: CGFloat? = nil, loginItem: any LoginItem = SMAppService.mainApp) {
         self.model = model
+        self.loginItem = loginItem
         changes = model.objectWillChange.merge(with: Updates.shared.objectWillChange)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: 660))
         drawsBackground = true
@@ -178,11 +204,15 @@ final class SettingsPanel: NSScrollView {
         let name = NSFont.systemFont(ofSize: 21, weight: .bold)
         let logo = text("Headroom", name.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 21) } ?? name)
         form.add(image(Mark.menu), 20, 20, 52, 52)
-        form.add(logo, 80, 25, 250, 26)
-        form.add(text("Know how much AI you have left.", body, secondary: true), 80, 53, 240, 16)
-        let build = text("v" + version, body, secondary: true)
-        build.alignment = .right
-        form.add(build, 335, 38, 115, 16)
+        form.add(logo, 80, 25, ceil(logo.intrinsicContentSize.width), 26)
+        form.add(text("v" + version, body, secondary: true), logo.frame.maxX + 6, 32, 82, 16)
+        form.add(text("Know how much AI you have left.", body, secondary: true), 80, 53, 202, 16)
+        let loginWidth = ceil(login.intrinsicContentSize.width)
+        form.add(login, Self.width - 20 - loginWidth, 36, loginWidth, 21)
+        approval.bezelStyle = .inline
+        approval.font = small
+        approval.contentTintColor = .linkColor
+        form.add(approval, login.frame.minX, 50, loginWidth, 19)
         for pane in [location, list, limits, updater] { pane.rounded = true }
 
         for field in [notice, lastCheck] {
@@ -299,6 +329,7 @@ final class SettingsPanel: NSScrollView {
                 if let self, self.subscription != nil, let model = self.model { self.update(model) }
             }
         }
+        refreshLoginItem()
         update(model)
         if contentView.bounds.minY != 0 { form.scroll(.zero) }
     }
@@ -481,6 +512,33 @@ final class SettingsPanel: NSScrollView {
     @objc private func checkUpdates() { updates.check() }
     @objc private func toggleChecks() { updates.setAutomaticChecks(automatic.state == .on) }
     @objc private func toggleInstall() { updates.setAutomaticInstall(install.state == .on) }
+
+    func refreshLoginItem() {
+        let status = loginItem.status
+        let needsApproval = status == .requiresApproval
+        login.state = status == .enabled ? .on : .off
+        login.isEnabled = !needsApproval
+        login.frame.origin.y = needsApproval ? 25 : 36
+        approval.isHidden = !needsApproval
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if login.state == .on { try loginItem.register() }
+            else { try loginItem.unregister() }
+        } catch {
+            refreshLoginItem()
+            if approval.isHidden {
+                _ = alert("로그인 항목을 변경할 수 없습니다.", message: error.localizedDescription)
+            }
+            return
+        }
+        refreshLoginItem()
+    }
+
+    @objc private func openLoginItems() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
 
     @objc private func toggleGemini() {
         guard let model else { return }
