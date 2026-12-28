@@ -79,21 +79,20 @@ enum Mark {
         }
         let usageFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         let exhaustedFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        let resetFont = NSFont.systemFont(ofSize: 9, weight: .medium, width: .condensed)
+        let digits = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        let resetFont = digits.fontDescriptor.withDesign(.rounded).flatMap {
+            NSFont(descriptor: $0, size: digits.pointSize)
+        } ?? digits
         func measure(_ text: String, font: NSFont) -> (text: NSString, font: NSFont, size: NSSize) {
             let string = text as NSString
             return (string, font, string.size(withAttributes: [.font: font]))
         }
         // Reserve a full percentage and time so the next agent stays put across updates.
-        let columnWidth = ceil(max(measure("100%", font: usageFont).size.width,
+        let columnWidth = ceil(max(measure("100%*", font: usageFont).size.width,
                                    measure("23h 59m", font: resetFont).size.width))
         let entries = values.map { value in
             let reset = value.reset.map { measure($0, font: resetFont) }
-            var primary = measure(value.text, font: value.countdown ? exhaustedFont : usageFont)
-            if primary.size.width > columnWidth {
-                // Fit the stale marker in the column. Only unusually long counts need more space.
-                primary = measure(value.text, font: .systemFont(ofSize: 11, weight: .semibold, width: .condensed))
-            }
+            let primary = measure(value.text, font: value.countdown ? exhaustedFont : usageFont)
             let width = ceil(max(columnWidth, primary.size.width, reset?.size.width ?? 0))
             return (value: value, primary: primary, reset: reset, width: width)
         }
@@ -106,12 +105,12 @@ enum Mark {
                 value.agent.drawStatusGlyph(at: x)
                 if value.weekly { drawWeeklyBadge(at: x) }
                 let center = x + glyphWidth + textWidth / 2
-                let primaryY = reset == nil ? (20 - primary.size.height) / 2 : 10.5 + primary.font.descender
+                let primaryY = reset == nil ? (20 - primary.size.height) / 2 : 11 + primary.font.descender
                 let attrs: [NSAttributedString.Key: Any] = [.font: primary.font, .foregroundColor: NSColor.black]
                 primary.text.draw(at: NSPoint(x: center - primary.size.width / 2, y: primaryY), withAttributes: attrs)
                 if let reset {
                     let color = NSColor.black.withAlphaComponent(value.countdown ? 1 : 0.8)
-                    reset.text.draw(at: NSPoint(x: center - reset.size.width / 2, y: 2 + reset.font.descender),
+                    reset.text.draw(at: NSPoint(x: center - reset.size.width / 2, y: 1 + reset.font.descender),
                                     withAttributes: [.font: reset.font, .foregroundColor: color])
                 }
                 x += glyphWidth + textWidth + spacing

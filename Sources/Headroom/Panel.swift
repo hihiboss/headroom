@@ -243,7 +243,8 @@ struct Panel: View {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         if let wait = value.waitTime(at: model.now), let reset = value.reset {
                             Label(wait, systemImage: "clock.arrow.circlepath")
-                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.red)
+                                .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(.red)
                                 .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                         } else {
                             Text(value.display(model.displayMode)).font(.system(size: 23, weight: .bold, design: .rounded)).monospacedDigit()
@@ -354,6 +355,7 @@ struct Panel: View {
                     else { Text(value.label).lineLimit(1) }
                     if let wait = value.waitTime(at: model.now), let reset = value.reset {
                         Label(wait, systemImage: "clock.arrow.circlepath")
+                            .fontDesign(.rounded).monospacedDigit()
                             .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                     } else { Text(value.detail(model.displayMode)).monospacedDigit() }
                 } else { Text(other.needsReauth ? "재인증 필요" : "—") }
@@ -435,7 +437,8 @@ struct Panel: View {
                             if limit.isExhausted {
                                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.red)
                             }
-                            Text(duration + " 후 초기화").foregroundStyle(.secondary).fixedSize()
+                            Text(duration + " 후 초기화").fontDesign(.rounded).monospacedDigit()
+                                .foregroundStyle(.secondary).fixedSize()
                                 .accessibilityLabel(Limit.timeUntil(reset, from: model.now) + " 후 초기화")
                                 .help(reset.formatted(date: .long, time: .shortened))
                         }
