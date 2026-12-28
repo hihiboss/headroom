@@ -52,7 +52,10 @@ final class Dashboard: ObservableObject {
         didSet { defaults.set(displayMode.rawValue, forKey: "displayMode") }
     }
     @Published var preferredPeriod: Limit.Period {
-        didSet { defaults.set(preferredPeriod.rawValue, forKey: "preferredPeriod") }
+        didSet {
+            defaults.set(preferredPeriod.rawValue, forKey: "preferredPeriod")
+            if oldValue != preferredPeriod, missingClaudeFiveHours { query(.claude) }
+        }
     }
     @Published private(set) var hidden: Set<Agent>
     var visibleAgents: [Agent] { Agent.allCases.filter { !hidden.contains($0) } }
@@ -133,8 +136,8 @@ final class Dashboard: ObservableObject {
         else if source != .direct || agent != .gemini || enabled { query(agent) }
     }
 
-    func account(_ agent: Agent) -> QuotaAccount? {
-        guard let accounts = pools[agent] else { return nil }
+    func account(_ agent: Agent, in accounts: [QuotaAccount]? = nil) -> QuotaAccount? {
+        guard let accounts = accounts ?? pools[agent] else { return nil }
         return accounts.first { $0.id == pinned[agent] }
             ?? accounts.first { $0.recentUse != nil }
             ?? accounts.first(where: \.active)
@@ -156,7 +159,12 @@ final class Dashboard: ObservableObject {
         readings[agent] = Reading(account(agent)?.limits ?? [], date: readings[agent]?.date ?? now)
     }
 
+    private static let refreshInterval: TimeInterval = 300
     private var lastRefresh: Date?
+    private var lastClaudeRetry = Date.distantPast
+    private var missingClaudeFiveHours: Bool {
+        preferredPeriod == .fiveHours && pools[.claude] != nil && primary(.claude)?.period == .week
+    }
 
     init(start: Bool = true, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -186,16 +194,22 @@ final class Dashboard: ObservableObject {
     }
 
     func update(menuOpened: Bool = false) {
+        let previous = now
         now = Date()
         guard let lastRefresh else { return }
-        if now.timeIntervalSince(lastRefresh) >= 300 {
+        if now.timeIntervalSince(lastRefresh) >= Self.refreshInterval {
             refresh()
             return
         }
         checkClaude()
+        if missingClaudeFiveHours,
+           let reset = readings[.claude]?.limits.first(where: { $0.period == .fiveHours })?.reset,
+           previous < reset, reset <= now {
+            query(.claude)
+        }
         guard menuOpened else { return }
-        // Don't wait five minutes to reflect an OpenCodex switch in an existing pool.
-        for (agent, accounts) in pools where accounts.count > 1 {
+        // An OpenCodex account switch or a new Claude session can precede the next poll.
+        for (agent, accounts) in pools where accounts.count > 1 || (agent == .claude && missingClaudeFiveHours) {
             if now.timeIntervalSince(readings[agent]?.date ?? .distantPast) >= 5 {
                 query(agent)
             }
@@ -263,6 +277,26 @@ final class Dashboard: ObservableObject {
         query(agent)
     }
 
+    private func loadAccounts(_ agent: Agent, command: URL?) async throws -> [QuotaAccount] {
+        func list(refresh: Bool) async throws -> [QuotaAccount] {
+            try await Task.detached(priority: .utility) {
+                try Client.accounts(agent, command: command, refresh: refresh)
+            }.value
+        }
+        let accounts = try await list(refresh: false)
+        // OpenCodex can evict the expired 5h window before its weekly cache expires.
+        let checkedAt = Date()
+        guard agent == .claude, !hidden.contains(agent), preferredPeriod == .fiveHours,
+              checkedAt.timeIntervalSince(lastClaudeRetry) >= Self.refreshInterval,
+              let selected = account(agent, in: accounts),
+              Limit.primary(in: Reading(selected.limits).active(at: checkedAt))?.period == .week else { return accounts }
+        lastClaudeRetry = checkedAt
+        guard let fresh = try? await list(refresh: true) else { return accounts }
+        if let current = account(agent, in: fresh), current.id == selected.id,
+           !current.needsReauth, Reading(current.limits).active(at: Date()).isEmpty { return accounts }
+        return fresh
+    }
+
     func query(_ agent: Agent) {
         guard !hidden.contains(agent), loading.insert(agent).inserted else { return }
         let source = self.source(agent)
@@ -275,7 +309,7 @@ final class Dashboard: ObservableObject {
             }
             if source != .direct {
                 do {
-                    let accounts = try await Task.detached(priority: .utility) { try Client.accounts(agent, command: executable) }.value
+                    let accounts = try await loadAccounts(agent, command: executable)
                     guard !hidden.contains(agent) else { return }
                     if agent == .claude { useClaudeStatus = false }
                     setAccounts(accounts, for: agent)

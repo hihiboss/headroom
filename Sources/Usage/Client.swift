@@ -88,9 +88,10 @@ public enum Client {
         return Reading(limits)
     }
 
-    public static func accounts(_ agent: Agent, command: URL? = OpenCodexLocation.detect()) throws -> [QuotaAccount] {
+    public static func accounts(_ agent: Agent, command: URL? = OpenCodexLocation.detect(),
+                                refresh: Bool = false) throws -> [QuotaAccount] {
         guard let command else { throw QueryError.missing }
-        let list = try run(agent, openCodex: command)
+        let list = try run(agent, openCodex: command, refresh: refresh)
         let accounts = Quota.accounts(list, agent: agent, current: {
             try? run(agent, openCodex: command, query: .current)
         }, timeline: {
@@ -102,7 +103,8 @@ public enum Client {
 
     private enum AccountQuery { case list, current, timeline }
 
-    private static func run(_ agent: Agent, openCodex: URL? = nil, query: AccountQuery = .list) throws -> Quota.Object {
+    private static func run(_ agent: Agent, openCodex: URL? = nil, query: AccountQuery = .list,
+                            refresh: Bool = false) throws -> Quota.Object {
         let command: URL
         let arguments: [String]
         let rpc = agent == .codex && openCodex == nil
@@ -110,7 +112,7 @@ public enum Client {
             guard let trusted = OpenCodexLocation.command(at: openCodex) else { throw QueryError.missing }
             command = trusted
             arguments = switch query {
-            case .list: ["account", "list", agent.provider, "--quota", "--json"]
+            case .list: ["account", "list", agent.provider, "--quota"] + (refresh ? ["--refresh"] : []) + ["--json"]
             case .current: ["account", "current", agent.provider, "--json"]
             case .timeline: ["companion", "timeline", "--hours", "6", "--bucket-minutes", "1",
                              "--grouping", "modelAccount", "--metric", "total", "--aggregation", "sum", "--json"]

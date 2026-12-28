@@ -694,3 +694,74 @@ if CommandLine.arguments.contains("--window-test") {
     host.close()
     print("10 Settings clicks, menu host reuse, settings reuse and observation lifecycle passed")
 }
+
+if !live {
+    // OpenCodex can drop the expired 5h window while still serving the cached week.
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let cli = dir.appendingPathComponent("ocx")
+    let fresh = cli.appendingPathExtension("fresh")
+    let script = #"""
+    #!/bin/sh
+    case "$*" in
+      "account list anthropic --quota --json") quota='"weeklyPercent":63' ;;
+      "account list anthropic --quota --refresh --json") read -r quota < "$0.fresh" || exit 1 ;;
+      *) exit 1 ;;
+    esac
+    printf '{"accounts":[{"id":"c","provider":"anthropic","type":"oauth","quota":{%s}}]}\n' "$quota"
+    """#
+    try Data(script.utf8).write(to: cli)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+    try Data("\"weeklyPercent\":63,\"fiveHourPercent\":12\n".utf8).write(to: fresh)
+    UserDefaults.standard.register(defaults: ["openCodexLocation": cli.path])
+    let dashboard = Dashboard(start: false, defaults: testDefaults)
+    dashboard.locateOpenCodex()
+    precondition(dashboard.command == cli)
+    dashboard.setVisible(false, for: .codex)
+    dashboard.setVisible(false, for: .gemini)
+    dashboard.selected = .claude
+    dashboard.displayMode = .used
+    @MainActor func waitForClaude(_ dashboard: Dashboard) -> MenuValue {
+        let deadline = Date().addingTimeInterval(5)
+        while !dashboard.loading.isEmpty && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(dashboard.loading.isEmpty && dashboard.errors.isEmpty)
+        return dashboard.menuValues[0]
+    }
+    dashboard.preferredPeriod = .week
+    dashboard.refresh()
+    precondition(waitForClaude(dashboard).weekly && dashboard.limits(.claude).count == 1)
+    dashboard.preferredPeriod = .fiveHours
+    let recovered = waitForClaude(dashboard)
+    precondition(!recovered.weekly && recovered.text == "12%", "Recover Claude's 5h quota from a weekly-only cache")
+    precondition(dashboard.limits(.claude).count == 2)
+
+    try Data("\"weeklyPercent\":65\n".utf8).write(to: fresh)
+    let fallback = Dashboard(start: false, defaults: testDefaults)
+    fallback.refresh()
+    let weekly = waitForClaude(fallback)
+    precondition(weekly.weekly && weekly.text == "65%")
+    // Opening the menu rechecks the single account without bypassing the cache twice.
+    fallback.readings[.claude] = Reading(fallback.limits(.claude), date: date.addingTimeInterval(-10))
+    fallback.update(menuOpened: true)
+    precondition(waitForClaude(fallback).text == "63%")
+
+    // Cross the reset between polls. A CLI without --refresh still provides a usable week.
+    try Data().write(to: fresh)
+    let rollover = Dashboard(start: false, defaults: testDefaults)
+    rollover.preferredPeriod = .week
+    rollover.refresh()
+    precondition(waitForClaude(rollover).weekly)
+    rollover.now = date.addingTimeInterval(-10)
+    rollover.readings[.claude] = Reading([Limit("5시간", remaining: 20, reset: date.addingTimeInterval(-5)),
+                                         Limit("주간", remaining: 50, reset: nil)], date: rollover.now)
+    rollover.preferredPeriod = .fiveHours
+    precondition(rollover.menuValues[0].text == "80%" && rollover.loading.isEmpty)
+    rollover.update()
+    let afterReset = waitForClaude(rollover)
+    precondition(afterReset.weekly && afterReset.text == "63%")
+    print("Claude 5h recovery, weekly fallback, retry interval and reset passed")
+}
