@@ -82,6 +82,7 @@ precondition(model.menuValues.map { $0.text } == ["78%", "9%", "92%"])
 precondition(MenuValue(.claude, limit: model.primary(.claude), now: date).reset == "25m")
 precondition(model.menuValues.allSatisfy { $0.reset?.hasSuffix("m") == true && $0.description.hasSuffix("후 초기화") })
 precondition(model.displayMode == .remaining)
+precondition(model.preferredPeriod == .fiveHours)
 precondition(Mark.status([]).isTemplate && !Mark.menu.isTemplate)
 let status = Mark.status(model.menuValues)
 precondition(status.isTemplate && status.accessibilityDescription?.contains("Codex 78% 남음") == true)
@@ -193,7 +194,16 @@ for scheme in [ColorScheme.light, .dark] {
 }
 
 if !live {
+    model.preferredPeriod = .week
+    precondition(Dashboard(start: false, defaults: testDefaults).preferredPeriod == .week)
+    precondition(model.menuValues.map(\.text) == ["46%", "71%", "67%"])
+    precondition(model.menuValues.allSatisfy(\.weekly))
+    let weeklyPanel = Panel(model: model) {}
+    precondition(weeklyPanel.accountMenu(.codex, codex).items[2].title.hasSuffix("🗓 72%  5시간 55%"))
+    try capture(weeklyPanel.environment(\.colorScheme, .dark), file: "weekly")
     model.displayMode = .used
+    precondition(model.menuValues.map(\.text) == ["54%", "29%", "33%"])
+    model.preferredPeriod = .fiveHours
     try capture(Panel(model: model) {}.environment(\.colorScheme, .dark), file: "used")
     model.displayMode = .remaining
     let limited = Panel(model: model, maxHeight: 360) {}
@@ -533,18 +543,28 @@ if CommandLine.arguments.contains("--window-test") {
                 return controls(type, in: child)
             }
         }
-        let mode = controls(NSSegmentedControl.self, in: settings).first!
+        let segments = controls(NSSegmentedControl.self, in: settings)
+        let mode = segments.first { $0.label(forSegment: 0) == "사용량" }!
+        let priority = segments.first { $0.label(forSegment: 0) == "5시간" }!
         let switches = controls(NSSwitch.self, in: settings)
         let menus = controls(NSPopUpButton.self, in: settings)
         let target = menus.first { $0.itemTitles.first == "전체" }!
         let days = menus.first { $0.itemTitles == Dashboard.retentionOptions.map { "\($0)일" } }!
         precondition(switches.count == Agent.allCases.count && mode.selectedSegment == 1)
+        precondition(priority.selectedSegment == 0)
         model.displayMode = .used
+        model.preferredPeriod = .week
         model.setVisible(false, for: .gemini)
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         precondition(mode.selectedSegment == 1, "Closed settings must stop observing the dashboard")
         SettingsWindow.show(model)
         precondition(window.contentView === settings && mode.selectedSegment == 0)
+        precondition(priority.selectedSegment == 1)
+        priority.selectedSegment = 0
+        precondition(priority.sendAction(priority.action, to: priority.target) && model.preferredPeriod == .fiveHours)
+        priority.selectedSegment = 1
+        precondition(priority.sendAction(priority.action, to: priority.target) && model.preferredPeriod == .week)
+        model.preferredPeriod = .fiveHours
         let toggle = switches.first { $0.tag == Agent.allCases.firstIndex(of: .gemini) }!
         precondition(toggle.state == .off && !target.itemTitles.contains(Agent.gemini.rawValue))
         target.selectItem(withTitle: Agent.claude.rawValue)
@@ -557,6 +577,7 @@ if CommandLine.arguments.contains("--window-test") {
         model.displayMode = .remaining
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         precondition(mode.selectedSegment == 1, "Open settings must reflect dashboard changes")
+        precondition(priority.selectedSegment == 0)
         precondition(target.itemTitles.contains(Agent.gemini.rawValue) && target.title == Agent.claude.rawValue)
         mode.selectedSegment = 0
         precondition(mode.sendAction(mode.action, to: mode.target))

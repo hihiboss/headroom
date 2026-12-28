@@ -51,6 +51,9 @@ final class Dashboard: ObservableObject {
     @Published var displayMode: Limit.DisplayMode {
         didSet { defaults.set(displayMode.rawValue, forKey: "displayMode") }
     }
+    @Published var preferredPeriod: Limit.Period {
+        didSet { defaults.set(preferredPeriod.rawValue, forKey: "preferredPeriod") }
+    }
     @Published private(set) var hidden: Set<Agent>
     var visibleAgents: [Agent] { Agent.allCases.filter { !hidden.contains($0) } }
 
@@ -160,6 +163,7 @@ final class Dashboard: ObservableObject {
         let days = defaults.integer(forKey: "backupDays")
         backupDays = Self.retentionOptions.contains(days) ? days : 30
         displayMode = Limit.DisplayMode(rawValue: defaults.string(forKey: "displayMode") ?? "") ?? .remaining
+        preferredPeriod = Limit.Period(rawValue: defaults.string(forKey: "preferredPeriod") ?? "") ?? .fiveHours
         let disabled = Set((defaults.stringArray(forKey: "hiddenAgents") ?? []).compactMap(Agent.init(rawValue:)))
         hidden = disabled
         let saved = Agent(rawValue: defaults.string(forKey: "selected") ?? "")
@@ -203,7 +207,7 @@ final class Dashboard: ObservableObject {
     }
 
     func primary(_ agent: Agent) -> Limit? {
-        Limit.primary(in: limits(agent))
+        Limit.primary(in: limits(agent), preferring: preferredPeriod)
     }
 
     var menuValues: [MenuValue] {

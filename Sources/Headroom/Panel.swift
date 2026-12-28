@@ -219,7 +219,7 @@ struct Panel: View {
 
     private func card(_ agent: Agent) -> some View {
         let current = model.limits(agent)
-        let limits = rowsForDisplay(current)
+        let limits = rowsForDisplay(current, includeMissing: true)
         let direct = model.source(agent) == .direct
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
@@ -319,7 +319,7 @@ struct Panel: View {
         })
         menu.addItem(.separator())
         for account in accounts {
-            let summary = accountLimits(account, agent).map { limit in
+            let summary = rowsForDisplay(accountLimits(account, agent), includeMissing: false).map { limit in
                 let label = limit.label.replacingOccurrences(of: "주간", with: "🗓")
                 let amount = limit.waitTime(at: model.now).map { "↻ " + $0 } ?? limit.detail(model.displayMode)
                 return label + " " + amount
@@ -342,7 +342,7 @@ struct Panel: View {
         if let selected, let other = accounts.first(where: {
             $0.id != selected.id && ($0.active || $0.recentUse != nil || accounts.count == 2)
         }) {
-            let value = Limit.primary(in: accountLimits(other, agent))
+            let value = Limit.primary(in: accountLimits(other, agent), preferring: model.preferredPeriod)
             HStack(spacing: 5) {
                 if model.decreased[agent]?.contains(other.id) == true {
                     Image(systemName: "arrow.down.right").help("직전 조회보다 잔여량이 줄었습니다.")
@@ -368,7 +368,7 @@ struct Panel: View {
         return account.active ? "OpenCodex 선택 · " + account.name : account.name
     }
 
-    private func rowsForDisplay(_ limits: [Limit]) -> [Limit] {
+    private func rowsForDisplay(_ limits: [Limit], includeMissing: Bool) -> [Limit] {
         guard limits.contains(where: { $0.period != nil }) else { return limits }
         var result = [Limit]()
         var groups = Set<String>()
@@ -376,11 +376,11 @@ struct Panel: View {
             guard limit.period != nil else { result.append(limit); continue }
             let prefix = limit.label.components(separatedBy: " · ").dropLast().joined(separator: " · ")
             guard groups.insert(prefix).inserted else { continue }
-            for period in [Limit.Period.fiveHours, .week] {
+            for period in model.preferredPeriod.displayOrder {
                 let matches = limits.filter {
                     $0.period == period && $0.label.components(separatedBy: " · ").dropLast().joined(separator: " · ") == prefix
                 }
-                if matches.isEmpty {
+                if matches.isEmpty && includeMissing {
                     let label = prefix.isEmpty ? period.rawValue : prefix + " · " + period.rawValue
                     result.append(Limit(label, remaining: nil, reset: nil))
                 } else { result += matches }
